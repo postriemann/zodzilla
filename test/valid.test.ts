@@ -112,6 +112,59 @@ describe('unions', () => {
   })
 })
 
+describe('messages about union options', () => {
+  const warnings = (run: () => unknown) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      run()
+      return warn.mock.calls.map((call) => String(call[0]))
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  test('name the option by position, with a short description', () => {
+    const Selection = z.object({
+      selection: z
+        .array(
+          z.union([
+            z.int(),
+            z
+              .string()
+              .regex(/^b:[^:]+$/)
+              .refine(() => false),
+          ]),
+        )
+        .min(1),
+    })
+    const [warning] = warnings(() => fc.sample(valid(Selection), { numRuns: 20, seed: 1 }))
+    expect(warning).toContain('selection[] (union option 2 of 2: string matching /^b:[^:]+$/ with a .refine())')
+  })
+
+  test('name the option for a z.custom() nested in a union', () => {
+    const Doc = z.object({ id: z.union([z.string(), z.custom<string>((v) => typeof v === 'string')]) })
+    expect(() => valid(Doc)).toThrow(/Can't generate values for id \(union option 2 of 2: custom\)/)
+  })
+
+  test('list every option when none can be generated', () => {
+    const Impossible = z.object({
+      pick: z.union([z.email().refine(() => false), z.object({ a: z.string(), b: z.int() }).refine(() => false)]),
+    })
+    let error: unknown
+    warnings(() => {
+      try {
+        fc.sample(valid(Impossible, { maxRejections: 20 }), 1)
+      } catch (e) {
+        error = e
+      }
+    })
+    expect(error).toBeInstanceOf(ZodzillaError)
+    expect((error as Error).message).toMatch(/pick: none of its options could be generated/)
+    expect((error as Error).message).toContain('union option 1 of 2: email string with a .refine()')
+    expect((error as Error).message).toContain('union option 2 of 2: object (a, b) with a .refine()')
+  })
+})
+
 describe('extra keys', () => {
   const Obj = z.object({ a: z.string() })
   const hasExtras = (o: object) => Object.keys(o).some((key) => key !== 'a')

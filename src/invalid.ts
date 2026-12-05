@@ -11,10 +11,12 @@ import {
   defOf,
   depthOptions,
   formatPath,
+  optionLabel,
   issueList,
   recurse,
   sizeBounds,
   withContext,
+  UnionOption,
   ZodzillaError,
 } from './internal.js'
 import { bigintBounds, dateBounds, numberBounds } from './numbers.js'
@@ -245,9 +247,9 @@ function specific(schema: Schema, at: Path, ctx: Context): fc.Arbitrary<Broken>[
       // Breaking one option might leave another satisfied; the caller's filter drops those. The problem
       // is reported at the union itself, since Zod can't say which option was meant
       const choices = def.options.flatMap((option, i) => {
-        const bad = broken(option, at, ctx)
-        const label = `union option ${i + 1} of ${def.options.length}`
-        return bad ? [{ arb: bad.map((b) => here(b.value)), schema: option, label }] : []
+        const step = new UnionOption(i + 1, def.options.length, option)
+        const bad = broken(option, [...at, step], ctx)
+        return bad ? [{ arb: bad.map((b) => here(b.value)), schema: option, label: optionLabel(step) }] : []
       })
       if (choices.length) out.push(...(unionOptions(choices, () => formatPath(at)) as fc.Arbitrary<Broken>[]))
       return out

@@ -4,7 +4,7 @@ import { type Schema, warnOnce, ZodzillaError } from './internal.js'
 export interface Choice {
   arb: fc.Arbitrary<unknown>
   schema: Schema
-  /** Which option this is, for messages, like "union option 2 of 3" */
+  /** Which option this is, for messages, like "union option 2 of 3: string matching /^b:/" */
   label: string
 }
 
@@ -55,7 +55,7 @@ class Union {
       this.usable[index] = false
       warnOnce(
         choice.schema,
-        `${error.message} Meanwhile zodzilla generates the union's other options, so ${choice.label} goes untested.`,
+        `${error.message.replace(/\.?$/, '.')} Meanwhile zodzilla generates the union's other options, so this one goes untested.`,
       )
     } finally {
       this.probing.delete(index)
@@ -80,8 +80,9 @@ class Union {
       const left = this.choices.map((_, i) => i).filter((i) => !tried.has(i) && this.usableAt(i))
       if (!left.length) {
         throw new ZodzillaError(
-          `Couldn't generate a value for ${this.where()}: none of its options could be generated. Pass an ` +
-            'override for one of them in the options: overrides: [zz.override(thatSchema, arbitrary)]',
+          `Couldn't generate a value for ${this.where()}: none of its options could be generated ` +
+            `(${this.choices.map((choice) => choice.label).join('; ')}). Pass an override for one of them in ` +
+            'the options: overrides: [zz.override(thatSchema, arbitrary)]',
         )
       }
       index = left[mrng.nextInt(0, left.length - 1)]!

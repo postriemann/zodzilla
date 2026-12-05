@@ -5,8 +5,18 @@ import type { Options } from './options.js'
 
 export type Schema = core.$ZodType
 
-/** Where a node sits in the schema: object keys, tuple indexes, and '[]' for any array element */
-export type Path = readonly PropertyKey[]
+/** One option of a union, as a step in a path, so messages can say which option they mean */
+export class UnionOption {
+  constructor(
+    /** Counting from 1 */
+    readonly position: number,
+    readonly of: number,
+    readonly schema: Schema,
+  ) {}
+}
+
+/** Where a node sits in the schema: object keys, tuple indexes, '[]' for any array element, and union options */
+export type Path = readonly (PropertyKey | UnionOption)[]
 
 export class ZodzillaError extends Error {
   override name = 'ZodzillaError'
@@ -19,15 +29,90 @@ export const checksOf = (schema: Schema) =>
 
 export const accepts = (schema: Schema, value: unknown) => safeParse(schema, value).success
 
+/** A path for messages, like `ids[] (union option 2 of 3: string matching /^b:/)` */
 export function formatPath(path: Path, root = '(root)'): string {
   let out = ''
-  for (const key of path) {
-    if (key === '[]') out += '[]'
+  const options: string[] = []
+  path.forEach((key, i) => {
+    if (key instanceof UnionOption) options.push(`${i === path.length - 1 ? '' : 'in '}${optionLabel(key)}`)
+    else if (key === '[]') out += '[]'
     else if (typeof key === 'number') out += `[${key}]`
     else if (typeof key === 'string' && /^[A-Za-z_$][\w$]*$/.test(key)) out += out ? `.${key}` : key
     else out += `[${JSON.stringify(String(key))}]`
+  })
+  return options.length ? `${out || root} (${options.join('; ')})` : out || root
+}
+
+export const optionLabel = (option: UnionOption) =>
+  `union option ${option.position} of ${option.of}: ${describeSchema(option.schema)}`
+
+/** A few words on what a schema is, for messages: its type, a string's format or regex, any .refine() */
+export function describeSchema(schema: Schema): string {
+  const refined = checksOf(schema).some((check) => (check.check as string) === 'custom')
+  return refined ? `${kindOf(schema)} with a .refine()` : kindOf(schema)
+}
+
+// Formats that shape a string rather than name what it is
+const SHAPING = new Set(['regex', 'starts_with', 'ends_with', 'includes', 'lowercase', 'uppercase'])
+
+const show = (value: unknown) =>
+  typeof value === 'string' ? JSON.stringify(value) : typeof value === 'bigint' ? `${value}n` : String(value)
+
+function kindOf(schema: Schema): string {
+  const def = defOf(schema)
+  switch (def.type) {
+    case 'string': {
+      const own = def as { check?: string; format?: string; pattern?: RegExp }
+      const formats = [...(own.check === 'string_format' ? [own] : []), ...checksOf(schema)] as {
+        format?: string
+        pattern?: RegExp
+      }[]
+      const regex = formats.find((f) => f.format === 'regex')?.pattern
+      if (regex) return `string matching ${regex}`
+      const named = formats.find((f) => f.format && !SHAPING.has(f.format))
+      return named ? `${named.format} string` : 'string'
+    }
+    case 'number': {
+      const own = def as { format?: string }
+      const formats = [own.format, ...checksOf(schema).map((check) => (check as { format?: string }).format)]
+      return formats.some((f) => f && f !== 'float32' && f !== 'float64') ? 'integer' : 'number'
+    }
+    case 'literal':
+    case 'enum': {
+      const values = [...(schema._zod.values ?? [])].map(show)
+      const listed = values.length > 4 ? `${values.slice(0, 4).join(' | ')} | …` : values.join(' | ')
+      return `${def.type} ${listed}`
+    }
+    case 'object': {
+      const keys = Object.keys(def.shape)
+      if (!keys.length) return 'object'
+      return `object (${keys.length > 4 ? `${keys.slice(0, 4).join(', ')}, …` : keys.join(', ')})`
+    }
+    case 'array':
+      return `array of ${kindOf(def.element)}`
+    case 'union':
+      return `union of ${def.options.length}`
+    case 'optional':
+    case 'nullable':
+      return `${describeSchema(def.innerType)} (${def.type})`
+    case 'default':
+    case 'prefault':
+      return `${describeSchema(def.innerType)} (with a default)`
+    case 'readonly':
+      return describeSchema(def.innerType)
+    case 'catch':
+      return `${describeSchema(def.innerType)} (with a .catch())`
+    case 'pipe':
+      return defOf(def.out).type === 'transform'
+        ? `${describeSchema(def.in)} with a transform`
+        : `${describeSchema(def.in)} piped into ${kindOf(def.out)}`
+    case 'lazy':
+      return 'recursive schema'
+    case 'template_literal':
+      return `template literal matching ${(schema as core.$ZodTemplateLiteral)._zod.pattern}`
+    default:
+      return def.type
   }
-  return out || root
 }
 
 const warned = new WeakSet<object>()
@@ -47,7 +132,8 @@ export const unsatisfiable = (path: Path, reason: string) =>
 
 export const unsupported = (schema: Schema, path: Path) =>
   new ZodzillaError(
-    `Can't generate values for ${formatPath(path)} (${defOf(schema).type}). ` +
+    // A union option's place in the path already describes it
+    `Can't generate values for ${path.at(-1) instanceof UnionOption ? formatPath(path) : `${formatPath(path)} (${describeSchema(schema)})`}. ` +
       'Pass an override for that schema in the options: overrides: [zz.override(thatSchema, arbitrary)]',
   )
 

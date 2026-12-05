@@ -10,8 +10,10 @@ import {
   defOf,
   depthOptions,
   formatPath,
+  optionLabel,
   recurse,
   sizeBounds,
+  UnionOption,
   unsupported,
   validated,
   withContext,
@@ -124,17 +126,11 @@ function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> 
     case 'record':
       return recordArb(schema, def, path, ctx)
     case 'union': {
-      const choices = def.options.flatMap((option, i) =>
-        defOf(option).type === 'never'
-          ? []
-          : [
-              {
-                arb: arbitrary(option, path, ctx),
-                schema: option,
-                label: `union option ${i + 1} of ${def.options.length}`,
-              },
-            ],
-      )
+      const choices = def.options.flatMap((option, i) => {
+        if (defOf(option).type === 'never') return []
+        const step = new UnionOption(i + 1, def.options.length, option)
+        return [{ arb: arbitrary(option, [...path, step], ctx), schema: option, label: optionLabel(step) }]
+      })
       if (!choices.length) throw new ZodzillaError(`${formatPath(path)} is a union with no possible options`)
       const arb = fc.oneof(depthOptions(ctx), ...unionOptions(choices, () => formatPath(path)))
       // z.xor() needs exactly one option to match, which picking a single option doesn't guarantee
