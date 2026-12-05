@@ -274,6 +274,26 @@ console.log(fc.sample(zz.invalid(CreateOrder), 5).map((bad) => bad.value)) // ba
 
 `zz.valid`, `zz.parsed` and `zz.invalid` are fast-check arbitraries, so if you already write property tests, for example with [@fast-check/vitest](https://www.npmjs.com/package/@fast-check/vitest), you can use them directly. If you do use `@fast-check/vitest`, set `numRuns` per check rather than globally with `fc.configureGlobal`, which makes its plain `test()` run every test body that many times.
 
+## Speed
+
+Measured with `pnpm bench` on an Apple M5 Max with Node 24. All figures are per second.
+
+| Schema | What's in it                                                             | Good values | Bad values |
+| ------ | ------------------------------------------------------------------------ | ----------- | ---------- |
+| User   | A UUID, an email, a name, an age and up to 5 tags                        | 128k        | 91k        |
+| Order  | Up to 20 line items, each a price and a quantity, and an optional coupon | 166k        | 95k        |
+| Event  | A v4 UUID, an ISO datetime, an IPv4 address and an enum                  | 191k        | 132k       |
+| Tree   | A name and child trees, nested up to 5 deep                              | 117k        | 107k       |
+
+| Check                                                                         | Per second   |
+| ----------------------------------------------------------------------------- | ------------ |
+| `zz.checkRoute` on a Hono endpoint that uses `zValidator`, with an Order body | 37k requests |
+| `zz.check` on a function that parses an Order                                 | 89k calls    |
+
+A check makes 200 values, which takes about 2 milliseconds, so how long one takes comes down to your own code. The endpoint figure includes Hono's routing, `zValidator`, and building each `Request` and `Response`.
+
+GitHub's CI runners come in at around a third to a half of these figures. Every CI run prints its own in the Benchmark step.
+
 ## Reference
 
 |                                   |                                                                                           |

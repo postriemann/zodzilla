@@ -1,9 +1,11 @@
-// Values generated per second, check() runs per second, and how fast Zod parses the same values, for
-// comparison. `pnpm bench` builds first and measures the compiled output, which is what users run.
+// Values generated per second, check() and checkRoute() runs per second, and how fast Zod parses the same
+// values, for comparison. `pnpm bench` builds first and measures the compiled output, which is what users run.
 // Seeded, so every run generates the same values.
+import { zValidator } from '@hono/zod-validator'
 import fc from 'fast-check'
+import { Hono } from 'hono'
 import * as z from 'zod'
-import { check, invalid, valid } from '../dist/index.js'
+import { check, checkRoute, invalid, valid } from '../dist/index.js'
 
 const User = z.object({
   id: z.uuid(),
@@ -37,6 +39,14 @@ async function checking(fn, schema) {
   return RUNS / ((performance.now() - start) / 1000)
 }
 
+async function checkingRoute(handler, options) {
+  await checkRoute(handler, { ...options, numRuns: 1000, seed: SEED })
+  const start = performance.now()
+  await checkRoute(handler, { ...options, numRuns: RUNS / 2, seed: SEED })
+  // Valid and invalid passes each send RUNS / 2 requests
+  return RUNS / ((performance.now() - start) / 1000)
+}
+
 // Zod checking values zodzilla made, already in memory, so only Zod is timed
 function parsing(schema, values) {
   const parses = RUNS * 10
@@ -48,6 +58,10 @@ function parsing(schema, values) {
 
 const schemas = { User, Order, Event, Tree }
 const subtotal = (order) => order.items.reduce((sum, item) => sum + item.price * item.qty, 0)
+// An endpoint the way Hono's docs suggest building one
+const app = new Hono().post('/orders', zValidator('json', Order), (c) =>
+  c.json({ total: subtotal(c.req.valid('json')) }, 201),
+)
 
 const sections = {
   'Generating values': Object.entries(schemas).flatMap(([name, schema]) => [
@@ -56,6 +70,9 @@ const sections = {
   ]),
   'Checking a function': [
     ['check(Order.parse + subtotal)', await checking((raw) => subtotal(Order.parse(raw)), Order)],
+  ],
+  'Checking an endpoint': [
+    ['checkRoute(Hono POST /orders)', await checkingRoute(app.fetch, { method: 'POST', path: '/orders', body: Order })],
   ],
   'Zod parsing the same values': Object.entries(schemas).flatMap(([name, schema]) => {
     const good = fc.sample(valid(schema), { numRuns: 10_000, seed: SEED })
