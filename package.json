@@ -1,16 +1,45 @@
 {
   "name": "zodzilla",
-  "version": "0.0.0",
-  "description": "Fuzz code that takes Zod inputs, using fast-check",
+  "version": "0.1.0",
+  "description": "API fuzz testing with Zod: finds the requests that break your endpoints",
+  "keywords": [
+    "api",
+    "elysia",
+    "fast-check",
+    "fuzz",
+    "fuzz-testing",
+    "fuzzing",
+    "hono",
+    "nextjs",
+    "property-based-testing",
+    "testing",
+    "trpc",
+    "zod"
+  ],
+  "homepage": "https://github.com/postriemann/zodzilla#readme",
+  "bugs": "https://github.com/postriemann/zodzilla/issues",
+  "license": "MIT",
+  "author": "Edward Schauman-Haigh (https://github.com/postriemann)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/postriemann/zodzilla.git"
+  },
   "files": [
     "dist"
   ],
   "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "bench": "tsc -p tsconfig.build.json && node bench/throughput.mjs",
@@ -19,6 +48,7 @@
     "format": "oxfmt && nixfmt flake.nix",
     "format:check": "oxfmt --check && nixfmt --check flake.nix",
     "lint": "oxlint --deny-warnings",
+    "prepack": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "test:deep": "NUM_RUNS=3000 vitest run",
     "typecheck": "tsc --noEmit"
@@ -36,6 +66,9 @@
   },
   "peerDependencies": {
     "fast-check": "^4.0.0",
-    "zod": "^4.0.0"
+    "zod": "^4.1.0"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

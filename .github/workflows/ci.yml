@@ -37,6 +37,10 @@ jobs:
       - name: Test
         run: nix develop --command pnpm test
 
+      # The oldest Node zodzilla supports, from its own dev shell in the flake
+      - name: Test on Node 22
+        run: nix develop .#node22 --command pnpm test
+
       # Every property 3,000 times instead of 100, to catch failures too rare for a normal run
       - name: Test, deep
         run: nix develop --command pnpm test:deep

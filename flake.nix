@@ -27,6 +27,14 @@
             pkgs.nixfmt
           ];
         };
+
+        # The oldest Node zodzilla supports, for CI to test against
+        node22 = pkgs.mkShell {
+          packages = [
+            pkgs.nodejs_22
+            pkgs.pnpm
+          ];
+        };
       });
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
