@@ -1,5 +1,5 @@
 import fc from 'fast-check'
-import { type Schema, optionLabel, UnionOption, warnOnce, ZodzillaError } from './internal.js'
+import { type Context, type Schema, optionLabel, UnionOption, warnOnce, ZodzillaError } from './internal.js'
 
 export interface Choice {
   arb: fc.Arbitrary<unknown>
@@ -54,9 +54,27 @@ const warnUntested = (option: Schema, error: Error) =>
  * option that a strict refinement makes impossible doesn't stop the whole union. It warns once about
  * an option it gives up on, since that option goes untested, and throws only when none can be generated.
  */
-export function unionOptions(choices: Choice[], where: () => string): fc.Arbitrary<unknown>[] {
-  const union = new Union(choices, where)
+export function unionOptions(
+  choices: Choice[],
+  where: () => string,
+  cache: WeakMap<Schema, boolean> | undefined,
+): fc.Arbitrary<unknown>[] {
+  const union = new Union(choices, where, cache)
   return choices.map((_, index) => new OptionArbitrary(union, index))
+}
+
+// Whether each option schema can be generated, kept across contexts, so every pass and every check on the
+// same schema doesn't pay up to maxRejections attempts per unusable option to find out again. Keyed by what
+// changes the answer
+const probed = new Map<string, WeakMap<Schema, boolean>>()
+
+/** The cache of whether options can be generated, for a context. None with overrides, which change the answers */
+export function probeCache(side: 'valid' | 'invalid', ctx: Context): WeakMap<Schema, boolean> | undefined {
+  if (ctx.overrides.size || ctx.matchers.length) return undefined
+  const key = [side, ctx.maxRejections, ctx.maxDepth, ctx.extraKeys, ctx.recursive].join(':')
+  let cache = probed.get(key)
+  if (!cache) probed.set(key, (cache = new WeakMap()))
+  return cache
 }
 
 /** The context a generated value carries, so shrinking goes back to the option that made it */
@@ -74,15 +92,18 @@ class Union {
   constructor(
     readonly choices: Choice[],
     private readonly where: () => string,
+    private readonly cache: WeakMap<Schema, boolean> | undefined,
   ) {}
 
   /** Whether the option at `index` can be generated at all */
   usableAt(index: number): boolean {
     const known = this.usable[index]
     if (known !== undefined) return known
+    const choice = this.choices[index]!
+    const cached = this.cache?.get(choice.schema)
+    if (cached !== undefined) return (this.usable[index] = cached)
     // Asked again while it's being checked, through a recursive schema: assume it can
     if (this.probing.has(index)) return true
-    const choice = this.choices[index]!
     this.probing.add(index)
     try {
       fc.sample(choice.arb, { seed: PROBE_SEED, numRuns: 1 })
@@ -94,6 +115,7 @@ class Union {
     } finally {
       this.probing.delete(index)
     }
+    if (this.usable[index] !== undefined) this.cache?.set(choice.schema, this.usable[index])
     return this.usable[index] ?? true
   }
 

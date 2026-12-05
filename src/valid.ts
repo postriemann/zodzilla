@@ -24,7 +24,7 @@ import {
 import { bigintArb, dateArb, numberArb } from './numbers.js'
 import type { Options } from './options.js'
 import { fromPattern, stringArb } from './strings.js'
-import { buildChoices, noOptions, unionOptions } from './union.js'
+import { buildChoices, noOptions, probeCache, unionOptions } from './union.js'
 
 /** Values the schema accepts, shaped like what you'd pass to schema.parse() */
 export function valid<S extends Schema>(schema: S, options: Options = {}): fc.Arbitrary<core.input<S>> {
@@ -146,7 +146,10 @@ function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> 
         }
         throw noOptions(formatPath(path), labels)
       }
-      const arb = fc.oneof(depthOptions(ctx), ...unionOptions(choices, () => formatPath(path)))
+      const arb = fc.oneof(
+        depthOptions(ctx),
+        ...unionOptions(choices, () => formatPath(path), probeCache('valid', ctx)),
+      )
       // z.xor() needs exactly one option to match, which picking a single option doesn't guarantee
       const exclusive = def.inclusive === false && !('discriminator' in def)
       return exclusive ? validated(arb, schema, path, ctx) : arb

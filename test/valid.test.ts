@@ -97,6 +97,30 @@ describe('unions', () => {
     )
   })
 
+  test('find out once per option whether it can be generated, not on every check', () => {
+    let calls = 0
+    const Id = z.union([
+      z.string().regex(/^a:[^:]+$/),
+      z
+        .string()
+        .regex(/^b:[^:]+$/)
+        .refine((s) => {
+          calls++
+          return /^b:[0-9a-f]{8}-[0-9a-f]{4}$/.test(s)
+        }),
+    ])
+    quietly(() => fc.sample(valid(Id), { numRuns: 50, seed: 1 }))
+    expect(calls).toBeGreaterThan(0)
+    calls = 0
+    // A second check builds everything afresh, but knows the option can't be generated
+    quietly(() => fc.sample(valid(Id), { numRuns: 50, seed: 2 }))
+    expect(calls).toBe(0)
+    // Overrides can change the answer, so with any, it finds out again
+    const unrelated = override((_, path) => path === 'nothing', fc.constant('x'))
+    quietly(() => fc.sample(valid(Id, { overrides: [unrelated] }), { numRuns: 50, seed: 3 }))
+    expect(calls).toBeGreaterThan(0)
+  })
+
   test('throw only when no option can be generated', () => {
     const Impossible = z.union([z.string().refine(() => false), z.number().refine(() => false)])
     expect(() => quietly(() => fc.sample(valid(Impossible, { maxRejections: 20 }), 5))).toThrow(

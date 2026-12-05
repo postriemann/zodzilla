@@ -20,7 +20,7 @@ import {
 import { bigintBounds, dateBounds, numberBounds } from './numbers.js'
 import type { Options } from './options.js'
 import { text } from './strings.js'
-import { buildChoices, unionOptions } from './union.js'
+import { buildChoices, probeCache, unionOptions } from './union.js'
 import { arbitrary, finiteKeys, trailingOptional } from './valid.js'
 
 export interface InvalidInput {
@@ -250,7 +250,8 @@ function specific(schema: Schema, at: Path, ctx: Context): fc.Arbitrary<Broken>[
       const { choices } = buildChoices(def.options, (option, step) =>
         broken(option, [...at, step], ctx)?.map((b) => here(b.value)),
       )
-      if (choices.length) out.push(...(unionOptions(choices, () => formatPath(at)) as fc.Arbitrary<Broken>[]))
+      if (choices.length)
+        out.push(...(unionOptions(choices, () => formatPath(at), probeCache('invalid', ctx)) as fc.Arbitrary<Broken>[]))
       return out
     }
     case 'intersection': {
