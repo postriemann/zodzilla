@@ -1,7 +1,7 @@
 name: Release
 
 # Run by hand from the Actions tab, on main. It releases the version in package.json, so bump that first.
-# See RELEASING.md for the whole process, including the one-off setup for the first release.
+# See RELEASING.md for the whole process.
 on:
   workflow_dispatch:
     inputs:
