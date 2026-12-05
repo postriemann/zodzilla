@@ -165,6 +165,46 @@ describe('messages about union options', () => {
   })
 })
 
+describe('lengths', () => {
+  const lengthsOf = (values: { length: number }[]) => new Set(values.map((v) => v.length))
+  const many = { numRuns: 5000, seed: 1 }
+
+  test('strings reach their max, one under it, and their min', () => {
+    const lengths = lengthsOf(fc.sample(valid(z.string().min(3).max(70)), many))
+    expect([70, 69, 3].every((n) => lengths.has(n))).toBe(true)
+    expect(Math.max(...fc.sample(valid(z.string().max(70)), many).map((s) => s.length))).toBe(70)
+  })
+
+  test('so do strings with a required prefix', () => {
+    const lengths = lengthsOf(fc.sample(valid(z.string().startsWith('id_').max(20)), many))
+    expect(lengths.has(20) && lengths.has(19)).toBe(true)
+  })
+
+  test('arrays reach their max, one under it, and their min', () => {
+    const lengths = lengthsOf(fc.sample(valid(z.array(z.int()).min(2).max(50)), many))
+    expect([50, 49, 2].every((n) => lengths.has(n))).toBe(true)
+  })
+
+  test('sets get up to their max', () => {
+    const sizes = fc.sample(valid(z.set(z.int()).max(30)), many).map((s) => s.size)
+    expect(Math.max(...sizes)).toBe(30)
+  })
+
+  test('so a limit across fields gets exercised', () => {
+    const Name = z
+      .object({ given: z.string().max(70), family: z.string().max(70) })
+      .refine((n) => `${n.given} ${n.family}`.length <= 70)
+    const names = fc.sample(valid(Name), many)
+    expect(names.some((n) => `${n.given} ${n.family}`.length > 50)).toBe(true)
+  })
+
+  test('very large maximums are left alone, rather than building huge values', () => {
+    const longest = (values: { length: number }[]) => Math.max(...values.map((v) => v.length))
+    expect(longest(fc.sample(valid(z.array(z.int()).max(10_000)), many))).toBeLessThan(1000)
+    expect(longest(fc.sample(valid(z.string().max(1_000_000)), many))).toBeLessThan(1000)
+  })
+})
+
 describe('extra keys', () => {
   const Obj = z.object({ a: z.string() })
   const hasExtras = (o: object) => Object.keys(o).some((key) => key !== 'a')

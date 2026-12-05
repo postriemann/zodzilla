@@ -17,7 +17,7 @@ It works with Zod 4, any test runner, tRPC, and any framework whose handlers tak
 - Broken JSON that crashes your endpoint instead of getting a 400
 - Responses that don't match the shape you said they'd have
 
-The good requests aren't polite. They use empty strings, missing optional fields, accented, non-Latin and control characters, numbers right on their limits, and the odd field you didn't ask for. Each bad request breaks one rule: a number one past its limit, a missing field, a field of the wrong type, text that isn't an email, JSON cut off half way.
+The good requests aren't polite. They use empty strings, missing optional fields, accented, non-Latin and control characters, numbers right on their limits, strings and lists at their maximum length, and the odd field you didn't ask for. Each bad request breaks one rule: a number one past its limit, a missing field, a field of the wrong type, text that isn't an email, JSON cut off half way.
 
 ## Quick start
 
@@ -224,6 +224,7 @@ Only `method`, `path` and `body` are needed.
 - **Requests are real.** An endpoint that writes to a database writes a row per request, so point checks at a test database.
 - **Some rules random data won't hit.** A `.refine()` that compares two fields, like a password and its confirmation, almost never holds for made-up values. zodzilla tells you which field, and you can show it how to make good ones. See [Custom values](#custom-values).
 - **In a union, one option zodzilla can't generate doesn't stop the rest.** It warns once, naming the option, and generates from the other options, so that one goes untested until you give it an override. It only fails when none of the options can be generated.
+- **Lengths reach their limits.** Strings up to 1,000 characters, and arrays and sets up to 100 items, now and then come out at exactly their max length, one under it, or their min, so a limit that spans fields (a full name of at most 70 characters, say) gets tested. Longer limits are left alone, since values that big get slow to build on every run.
 - **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job.
 
 ## Testing functions

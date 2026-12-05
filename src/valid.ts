@@ -5,14 +5,17 @@ import {
   type Context,
   type Path,
   type Schema,
+  BOUNDARY_ITEMS,
   checksOf,
   collection,
   defOf,
   depthOptions,
   formatPath,
   optionLabel,
+  reachingLimits,
   recurse,
   sizeBounds,
+  sometimes,
   UnionOption,
   unsupported,
   validated,
@@ -80,23 +83,32 @@ function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> 
     case 'array': {
       const { min, max, other } = sizeBounds(schema)
       const element = arbitrary(def.element, [...path, '[]'], ctx)
+      const array = (minLength: number, maxLength: number | undefined) =>
+        fc.array(element, { minLength, ...(maxLength === undefined ? {} : { maxLength }), depthIdentifier: ctx.depth })
+      // No boundary lengths inside recursive schemas, where arrays at their max would make trees explode
       const arb = collection(ctx, min, max, (minLength, maxLength) =>
-        fc.array(element, { minLength, ...(maxLength === undefined ? {} : { maxLength }), depthIdentifier: ctx.depth }),
+        ctx.recursive ? array(minLength, maxLength) : reachingLimits(array, minLength, maxLength, BOUNDARY_ITEMS),
       )
       return other ? validated(arb, schema, path, ctx) : arb
     }
     case 'set': {
       const { min, max, other } = sizeBounds(schema)
       const element = arbitrary(def.valueType, [...path, '[]'], ctx)
-      const arb = collection(ctx, min, max, (minLength, maxLength) =>
+      const set = (minLength: number, maxLength: number | undefined, size?: 'max') =>
         fc
           .uniqueArray(element, {
             minLength,
             ...(maxLength === undefined ? {} : { maxLength }),
+            ...(size ? { size } : {}),
             comparator: 'SameValueZero',
             depthIdentifier: ctx.depth,
           })
-          .map((items) => new Set(items)),
+          .map((items) => new Set(items))
+      // Sets fill towards their max rather than to exactly it: there may not be that many distinct elements
+      const arb = collection(ctx, min, max, (minLength, maxLength) =>
+        ctx.recursive || maxLength === undefined || maxLength > BOUNDARY_ITEMS
+          ? set(minLength, maxLength)
+          : sometimes(set(minLength, maxLength), set(minLength, maxLength, 'max')),
       )
       return other ? validated(arb, schema, path, ctx) : arb
     }

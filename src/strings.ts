@@ -1,7 +1,16 @@
 import fc from 'fast-check'
 import type * as core from 'zod/v4/core'
 import { regexes } from 'zod/v4/core'
-import { type Context, type Path, type Schema, checksOf, unsatisfiable, validated } from './internal.js'
+import {
+  type Context,
+  type Path,
+  type Schema,
+  BOUNDARY_CHARS,
+  checksOf,
+  reachingLimits,
+  unsatisfiable,
+  validated,
+} from './internal.js'
 
 type FormatDef = core.$ZodCheckStringFormatDef & {
   prefix?: string
@@ -25,9 +34,14 @@ const pick = (chars: string) => fc.integer({ min: 0, max: chars.length - 1 }).ma
 const word = (chars: string, minLength: number, maxLength: number) =>
   fc.string({ unit: pick(chars), minLength, maxLength })
 
-/** Strings made of single UTF-16 code units, so fast-check's length bounds match Zod's .length checks */
-export const text = (minLength = 0, maxLength?: number) =>
+const textOf = (minLength: number, maxLength: number | undefined) =>
   fc.string({ unit: char, minLength, ...(maxLength === undefined ? {} : { maxLength }) })
+
+/**
+ * Strings made of single UTF-16 code units, so fast-check's length bounds match Zod's .length checks.
+ * Now and then they're exactly the max length, one under it, or the min
+ */
+export const text = (minLength = 0, maxLength?: number) => reachingLimits(textOf, minLength, maxLength, BOUNDARY_CHARS)
 
 export function stringArb(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<string> {
   const own = schema._zod.def as core.$ZodStringDef & Partial<FormatDef>

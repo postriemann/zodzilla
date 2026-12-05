@@ -273,6 +273,33 @@ export function recurse(
 export const depthOptions = (ctx: Context) =>
   ctx.recursive ? { depthIdentifier: ctx.depth, depthSize: 'small' as const, maxDepth: ctx.maxDepth } : {}
 
+// Strings up to this many characters, and arrays and sets up to BOUNDARY_ITEMS items, now and then come
+// out at exactly their max length, one under it, or their min. Past that, values so big get slow to build
+export const BOUNDARY_CHARS = 1_000
+export const BOUNDARY_ITEMS = 100
+
+/**
+ * Mixes in, at a low weight, values from `boundary`: ones at or near a length limit. fast-check's default
+ * sizes keep lengths to about 10 whatever the max, so a limit like a 70-character name would otherwise
+ * never be reached. Cross-shrinking lets a counterexample drop back to a normal length when that isn't
+ * what broke the code
+ */
+export const sometimes = <T>(arb: fc.Arbitrary<T>, boundary: fc.Arbitrary<T>) =>
+  fc.oneof({ withCrossShrink: true }, { weight: 24, arbitrary: arb }, { weight: 1, arbitrary: boundary })
+
+/** `make(min, max)`, plus now and then exactly the max length, one under it, or the min */
+export function reachingLimits<T>(
+  make: (min: number, max: number | undefined) => fc.Arbitrary<T>,
+  min: number,
+  max: number | undefined,
+  limit: number,
+): fc.Arbitrary<T> {
+  const arb = make(min, max)
+  if (max === undefined || max > limit) return arb
+  const lengths = [...new Set([max, max - 1, ...(min > 0 ? [min] : [])])].filter((n) => n >= min)
+  return sometimes(arb, fc.oneof(...lengths.map((n) => make(n, n))))
+}
+
 /** A collection arbitrary that, inside recursive schemas, tends to empty as it nests so trees stay finite */
 export function collection<T>(
   ctx: Context,
