@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, format, typecheck, test & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Toolchain (Node, pnpm, oxlint, oxfmt, nixfmt) comes from the flake's dev shell, so CI
+      # runs the exact versions pinned in flake.lock.
+      - uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Check flake
+        run: nix flake check
+
+      - name: Install dependencies
+        run: nix develop --command pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: nix develop --command pnpm lint
+
+      - name: Check formatting
+        run: nix develop --command pnpm format:check
+
+      - name: Typecheck
+        run: nix develop --command pnpm typecheck
+
+      - name: Test
+        run: nix develop --command pnpm test
+
+      # Every property 3,000 times instead of 100, to catch failures too rare for a normal run
+      - name: Test, deep
+        run: nix develop --command pnpm test:deep
+
+      - name: Build
+        run: nix develop --command pnpm build
+
+      - name: Benchmark
+        run: nix develop --command pnpm --silent bench
