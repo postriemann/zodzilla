@@ -322,3 +322,5 @@ pnpm test
 pnpm typecheck
 pnpm bench       # values generated, checks run and Zod parses per second
 ```
+
+To release a new version, see [RELEASING.md](RELEASING.md).

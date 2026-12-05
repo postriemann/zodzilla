@@ -1,0 +1,87 @@
+name: Release
+
+# Run by hand from the Actions tab, on main. It releases the version in package.json, so bump that first.
+# See RELEASING.md for the whole process, including the one-off setup for the first release.
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Go through the motions without staging on npm or creating the GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  prepare:
+    name: Check it's main and a new version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Check this is main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases run from main, not $GITHUB_REF_NAME"
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - name: Check the version hasn't been released
+        id: version
+        run: |
+          tag="v$(jq -r .version package.json)"
+          if git ls-remote --exit-code --tags origin "$tag" >/dev/null; then
+            echo "::error::$tag has already been released. Bump the version in package.json first"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Check
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Stage on npm and create the GitHub release
+    needs: [prepare, check]
+    runs-on: ubuntu-latest
+    permissions:
+      # To create the tag and the GitHub release
+      contents: write
+      # For npm trusted publishing, once it's set up
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Install dependencies
+        run: nix develop --command pnpm install --frozen-lockfile
+
+      # Staging uploads the version without making it public. It goes live once a maintainer approves it
+      # on npmjs.com, with 2FA. Trusted publishing authenticates this once it's set up; until then (the
+      # first release) the NPM_TOKEN secret does, and it should be a token that can't bypass 2FA.
+      - name: Stage on npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > "$HOME/.npmrc"
+          fi
+          if [ "$DRY_RUN" = true ]; then
+            nix develop --command npm stage publish --dry-run
+          else
+            nix develop --command npm stage publish
+          fi
+
+      - name: Create the GitHub release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
