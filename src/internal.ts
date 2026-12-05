@@ -273,7 +273,14 @@ export function overrideFor(schema: Schema, path: Path, ctx: Context): fc.Arbitr
     path.filter((key) => !(key instanceof UnionOption)),
     '',
   )
-  return ctx.matchers.find(([match]) => match(schema, at))?.[1]
+  const step = path.at(-1)
+  const info = {
+    description: describeSchema(schema),
+    ...(step instanceof UnionOption && step.schema === schema
+      ? { option: { position: step.position, of: step.of } }
+      : {}),
+  }
+  return ctx.matchers.find(([match]) => match(schema, at, info))?.[1]
 }
 
 /** Builds a z.lazy() schema once per kind, handing out a letrec reference on every later visit */

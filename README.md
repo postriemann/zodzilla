@@ -271,16 +271,19 @@ zz.checkRoute(app.fetch, {
 
 The override is keyed by the schema object itself, so it applies wherever that schema is used.
 
-When you can't import the schema, because it's built inside a library's union say, pass a function instead. zodzilla calls it with each schema and its path, and uses the arbitrary wherever it returns true. Match on the path, a `.describe()` or `.meta()` description, or anything else about the schema:
+When you can't import the schema, because it's built inside a library's union say, pass a function instead. zodzilla calls it with each schema, its path and some `info`, and uses the arbitrary wherever it returns true. Match on the path, a `.describe()` or `.meta()` description, or what `info` says:
 
 ```ts
 overrides: [
   zz.override((schema, path) => path === 'owner.id', fc.uuid()),
   zz.override((schema) => schema.description === 'resource id', resourceIds),
+  // The options of a union share a path, so tell them apart by what they are, or by position
+  zz.override((schema, path, info) => info.description.startsWith('string matching /^b:'), bIds),
+  zz.override((schema, path, info) => path === 'ids[]' && info.option?.position === 2, bIds),
 ]
 ```
 
-Paths read the way they do in zodzilla's messages: `user.email`, `ids[]` for any item in `ids`, and `''` for the whole input. Overrides for an exact schema win, then functions in the order given.
+Paths read the way they do in zodzilla's messages: `user.email`, `ids[]` for any item in `ids`, and `''` for the whole input. `info.description` is zodzilla's few words on the schema, the same as its messages use, and `zz.describeSchema(schema)` gives you it for any schema. `info.option` says which option of a union the schema is. Overrides for an exact schema win, then functions in the order given.
 
 ## Seeing what it sends
 
@@ -324,6 +327,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says |
 | `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`     |
 | `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                            |
+| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                            |
 | `fc`                              | fast-check                                                                                |
 
 A failed check throws a `CheckFailure`, with `pass` (`'valid'` or `'invalid'`), `input`, `replay` and `thrown` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.

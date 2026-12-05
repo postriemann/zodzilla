@@ -2,7 +2,17 @@ import { it } from '@fast-check/vitest'
 import fc from 'fast-check'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as z from 'zod'
-import { CheckFailure, check, override, parsed, valid, ZodzillaError } from '../src/index.js'
+import {
+  CheckFailure,
+  check,
+  describeSchema,
+  type Matcher,
+  override,
+  parsed,
+  valid,
+  zz,
+  ZodzillaError,
+} from '../src/index.js'
 import { schemas } from './schemas.js'
 
 describe('valid', () => {
@@ -350,6 +360,31 @@ describe('overrides', () => {
       seed: 1,
     })
     expect(docs.every((doc) => ids(doc).every((id) => id === 'b:12345678'))).toBe(true)
+  })
+
+  test('can tell union options apart, by description or position', () => {
+    const Id = z.union([z.string().regex(/^a:[^:]+$/), z.string().regex(/^b:[^:]+$/)])
+    const run = (match: Matcher, stand: string) =>
+      fc.sample(valid(Id, { overrides: [override(match, fc.constant(stand))] }), { numRuns: 200, seed: 1 })
+    const byDescription = run((_, __, info) => info.description.startsWith('string matching /^b:'), 'b:override')
+    expect(byDescription.some((id) => id === 'b:override')).toBe(true)
+    expect(byDescription.every((id) => id === 'b:override' || /^a:[^:]+$/.test(id))).toBe(true)
+    const byPosition = run((_, __, info) => info.option?.position === 2 && info.option.of === 2, 'b:second')
+    expect(byPosition.some((id) => id === 'b:second')).toBe(true)
+    expect(byPosition.every((id) => id === 'b:second' || /^a:[^:]+$/.test(id))).toBe(true)
+  })
+
+  test('describeSchema gives the description predicates and messages use', () => {
+    expect(
+      describeSchema(
+        z
+          .string()
+          .regex(/^b:/)
+          .refine(() => true),
+      ),
+    ).toBe('string matching /^b:/ with a .refine()')
+    expect(describeSchema(z.object({ a: z.int(), b: z.email() }))).toBe('object (a, b)')
+    expect(zz.describeSchema).toBe(describeSchema)
   })
 
   test('the instance form still checks the arbitrary fits the schema', () => {
