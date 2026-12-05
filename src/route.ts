@@ -1,0 +1,250 @@
+import fc from 'fast-check'
+import { safeParse } from 'zod/v4/core'
+import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
+import { invalid } from './invalid.js'
+import type { Options } from './options.js'
+import { type Note, type Presentation, type Settings, frames, parseReplay, runPass, Verdict } from './runner.js'
+import { valid } from './valid.js'
+
+// Written as a method so handlers typed with a Request subclass (like Next.js's NextRequest) still fit
+type FetchHandler = { handle(request: Request): Response | Promise<Response> }['handle']
+
+export interface RouteOptions<S extends Schema> extends Options {
+  /** The HTTP method. checkRoute sends a JSON body, so GET and HEAD aren't supported yet */
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  /** The path the requests go to, like '/orders' */
+  path: string
+  /** Schema for the JSON body the endpoint takes */
+  body: S
+  /** If given, the JSON a valid body gets back (with a 2xx status) must match it */
+  response?: Schema
+  /** Statuses a valid body may get besides 2xx and 3xx, like [404, 409]. Anything else is a failure */
+  allowStatus?: number[]
+  /** Statuses an invalid body must get. Default [400, 422] */
+  rejectStatus?: number[]
+  /** Headers to send with every request, like an auth token. content-type is already application/json */
+  headers?: Record<string, string>
+  /** Bodies to always try first, like the `always test it` line from an earlier failure */
+  examples?: unknown[]
+  /** Rerun just one earlier failure, using the `rerun just this` line from its report */
+  replay?: string
+  numRuns?: number
+  seed?: number
+}
+
+/** A request body sent exactly as written, for pinning bodies that aren't valid JSON */
+export class RawBody {
+  constructor(readonly text: string) {}
+}
+
+export const rawBody = (text: string) => new RawBody(text)
+
+interface BadBody {
+  text: string
+  /** The body parsed, when it's valid JSON */
+  value?: unknown
+}
+
+type Reply = { status: number; text: string; logged: unknown } | { error: unknown }
+
+/**
+ * Fuzzes an HTTP endpoint through a fetch-style handler (Request in, Response out). Valid bodies must
+ * not get a 4xx or 5xx (beyond `allowStatus`); invalid bodies, including broken JSON, must get a 400 or
+ * 422 (or `rejectStatus`).
+ */
+export async function checkRoute<S extends Schema>(handler: FetchHandler, options: RouteOptions<S>): Promise<void> {
+  const { method, path, body: schema } = options
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    throw new ZodzillaError(`checkRoute sends a JSON body, so it needs POST, PUT, PATCH or DELETE, not ${method}`)
+  }
+  const settings: Settings = {
+    subject: `${method} ${path}`,
+    callSite: frames(new Error()),
+    replay: parseReplay(options.replay),
+    numRuns: options.numRuns,
+    seed: options.seed,
+  }
+  const { subject } = settings
+  const allowStatus = options.allowStatus ?? []
+  const rejectStatus = options.rejectStatus ?? [400, 422]
+  const budget = options.maxRejections ?? 1000
+
+  const send = async (text: string): Promise<Reply> => {
+    const request = new Request(new URL(path, 'http://localhost'), {
+      method,
+      headers: { 'content-type': 'application/json', ...options.headers },
+      body: text,
+    })
+    // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and
+    // so the report can show what crashed and where
+    const logged: unknown[] = []
+    const consoleError = console.error
+    console.error = (...args: unknown[]) => void logged.push(...args)
+    try {
+      const response = await handler(request)
+      return {
+        status: response.status,
+        text: await response.text(),
+        logged: logged.find((l) => l instanceof Error) ?? logged[0],
+      }
+    } catch (error) {
+      return { error }
+    } finally {
+      console.error = consoleError
+    }
+  }
+
+  const replyNotes = (reply: { status: number; text: string }): Note[] => [
+    ['status', String(reply.status)],
+    ['response', clip(reply.text) || '(empty)'],
+  ]
+  const examples = (options.examples ?? []).map((example) => exampleBody(example, schema))
+  const goodBodies = jsonBodies(schema, options, subject, budget)
+
+  await runPass(
+    'valid',
+    goodBodies,
+    examples.filter((e) => e.valid).map((e) => e.text),
+    async (text) => {
+      const reply = await send(text)
+      if ('error' in reply) throw new Verdict(`${subject} threw on a valid body`, { thrown: reply.error })
+      const logged = { thrown: reply.logged, thrownBy: 'Logged while handling it' }
+      if (reply.status >= 400 && !allowStatus.includes(reply.status)) {
+        throw new Verdict(`${subject} returned ${reply.status} for a valid body`, {
+          notes: replyNotes(reply),
+          ...logged,
+        })
+      }
+      if (options.response && reply.status < 300) {
+        const json = parseJson(reply.text)
+        const result = json.ok ? safeParse(options.response, json.value) : undefined
+        if (!result?.success) {
+          const mismatch = result ? issueList(result.error.issues, 'response') : "the response isn't JSON"
+          throw new Verdict(`${subject} returned a response that doesn't match the response schema`, {
+            notes: [...replyNotes(reply), ['mismatch', mismatch]],
+          })
+        }
+      }
+    },
+    (text) => presentBody({ text, value: JSON.parse(text) }),
+    settings,
+  )
+
+  await runPass(
+    'invalid',
+    badBodies(schema, options, goodBodies, budget),
+    examples.filter((e) => !e.valid),
+    async (bad) => {
+      const reply = await send(bad.text)
+      const why: Note = [
+        'why bad',
+        'value' in bad ? issueList(safeParse(schema, bad.value).error?.issues ?? [], 'body') : "it isn't valid JSON",
+      ]
+      if ('error' in reply)
+        throw new Verdict(`${subject} threw on an invalid body`, { thrown: reply.error, notes: [why] })
+      if (rejectStatus.includes(reply.status)) return
+      const expected = rejectStatus.join(' or ')
+      const headline =
+        reply.status >= 500
+          ? `${subject} returned ${reply.status} for an invalid body, instead of rejecting it with ${expected}`
+          : reply.status < 400
+            ? `${subject} accepted an invalid body`
+            : `${subject} rejected an invalid body with ${reply.status}, not ${expected}. If that's on purpose, set rejectStatus`
+      throw new Verdict(headline, {
+        notes: [why, ...replyNotes(reply)],
+        thrown: reply.logged,
+        thrownBy: 'Logged while handling it',
+      })
+    },
+    presentBody,
+    settings,
+  )
+}
+
+/** Bodies the schema accepts, as JSON text. Each one is checked after a JSON round trip, since that's what the endpoint gets */
+function jsonBodies(schema: Schema, options: Options, subject: string, budget: number): fc.Arbitrary<string> {
+  return budgetedFilter(
+    valid(schema, options).map(toJson),
+    (text) => text !== undefined && accepts(schema, JSON.parse(text)),
+    budget,
+    () =>
+      `Couldn't build a valid JSON body for ${subject}: ${budget} bodies in a row stopped matching the schema ` +
+      "after going through JSON. That usually means it uses something JSON can't carry, like z.date(), " +
+      'z.bigint() or z.map(). For a JSON body use z.coerce.date() or z.iso.datetime() instead',
+  ) as fc.Arbitrary<string>
+}
+
+/** Bodies the schema rejects (after a JSON round trip), plus some that aren't JSON at all */
+function badBodies(
+  schema: Schema,
+  options: Options,
+  goodBodies: fc.Arbitrary<string>,
+  budget: number,
+): fc.Arbitrary<BadBody> {
+  const broken = fc.oneof(
+    fc.constantFrom('', '{', '[', 'undefined', 'NaN', "{'single': 'quotes'}", '{"trailing": "comma",}'),
+    // A real body cut off part way, like a dropped connection
+    fc.tuple(goodBodies, fc.nat()).map(([text, at]) => text.slice(0, at % Math.max(text.length, 1))),
+  )
+  const notJson = budgetedFilter(
+    broken,
+    (text) => !parseJson(text).ok,
+    budget,
+    () => "Couldn't generate broken JSON",
+  ).map((text): BadBody => ({ text }))
+  let rejected: fc.Arbitrary<BadBody>
+  try {
+    rejected = budgetedFilter(
+      invalid(schema, options).map((bad) => toJson(bad.value)),
+      (text) => text !== undefined && !accepts(schema, JSON.parse(text)),
+      budget,
+      () => `Couldn't generate an invalid JSON body: ${budget} in a row became valid after going through JSON`,
+    ).map((text): BadBody => ({ text: text!, value: JSON.parse(text!) }))
+  } catch (error) {
+    // A schema that accepts any value only has broken JSON to reject
+    if (error instanceof ZodzillaError) return notJson
+    throw error
+  }
+  return fc.oneof({ weight: 9, arbitrary: rejected }, { weight: 1, arbitrary: notJson })
+}
+
+function exampleBody(example: unknown, schema: Schema): BadBody & { valid: boolean } {
+  if (example instanceof RawBody) {
+    const json = parseJson(example.text)
+    return json.ok
+      ? { text: example.text, value: json.value, valid: accepts(schema, json.value) }
+      : { text: example.text, valid: false }
+  }
+  const text = toJson(example)
+  if (text === undefined) throw new ZodzillaError(`Can't send this example as a JSON body: ${fc.stringify(example)}`)
+  const value: unknown = JSON.parse(text)
+  return { text, value, valid: accepts(schema, value) }
+}
+
+function presentBody(body: BadBody): Presentation {
+  const isJson = 'value' in body
+  return {
+    input: isJson ? body.value : body.text,
+    rows: [['body', clip(body.text) || '(empty)']],
+    pin: isJson ? fc.stringify(body.value) : `zz.rawBody(${JSON.stringify(body.text)})`,
+  }
+}
+
+function toJson(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    // BigInts and circular structures can't be sent as JSON
+    return undefined
+  }
+}
+
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) }
+  } catch {
+    return { ok: false }
+  }
+}
+
+const clip = (text: string) => (text.length > 200 ? `${text.slice(0, 200)}…` : text)

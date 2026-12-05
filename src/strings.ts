@@ -1,0 +1,245 @@
+import fc from 'fast-check'
+import type * as core from 'zod/v4/core'
+import { regexes } from 'zod/v4/core'
+import { type Context, type Path, type Schema, checksOf, unsatisfiable, validated } from './internal.js'
+
+type FormatDef = core.$ZodCheckStringFormatDef & {
+  prefix?: string
+  suffix?: string
+  includes?: string
+  position?: number
+  alg?: string
+  protocol?: RegExp
+  version?: string
+}
+
+// Mostly printable ASCII, with control characters and non-ASCII mixed in (8:1:1) to shake out encoding
+// bugs. One random draw per character: draws are most of fast-check's generation cost
+const BMP = 0xd7ff - 0xa0 + 1
+const char = fc
+  .integer({ min: 0, max: 10 * BMP - 1 })
+  .map((i) => String.fromCharCode(i < 8 * BMP ? 0x20 + (i % 95) : i < 9 * BMP ? i % 0x20 : 0xa0 + (i - 9 * BMP)))
+
+/** One character from `chars`, in a single draw */
+const pick = (chars: string) => fc.integer({ min: 0, max: chars.length - 1 }).map((i) => chars[i]!)
+const word = (chars: string, minLength: number, maxLength: number) =>
+  fc.string({ unit: pick(chars), minLength, maxLength })
+
+/** Strings made of single UTF-16 code units, so fast-check's length bounds match Zod's .length checks */
+export const text = (minLength = 0, maxLength?: number) =>
+  fc.string({ unit: char, minLength, ...(maxLength === undefined ? {} : { maxLength }) })
+
+export function stringArb(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<string> {
+  const own = schema._zod.def as core.$ZodStringDef & Partial<FormatDef>
+  let minLength = 0
+  let maxLength: number | undefined
+  let exact = true
+  // z.email() and friends carry their format on the schema's own def; z.string().email() puts it in checks
+  const formats: FormatDef[] = own.check === 'string_format' ? [own as FormatDef] : []
+  for (const check of checksOf(schema)) {
+    switch (check.check) {
+      case 'min_length':
+        minLength = Math.max(minLength, check.minimum)
+        break
+      case 'max_length':
+        maxLength = Math.min(maxLength ?? Infinity, check.maximum)
+        break
+      case 'length_equals':
+        minLength = maxLength = check.length
+        break
+      case 'string_format':
+        formats.push(check as FormatDef)
+        break
+      default:
+        exact = false
+    }
+  }
+  if (maxLength !== undefined && maxLength < minLength) {
+    throw unsatisfiable(path, `length must be at least ${minLength} and at most ${maxLength}`)
+  }
+
+  const shape: Shape = { prefix: '', suffix: '', includes: '', lower: false, upper: false }
+  let format: FormatDef | undefined
+  for (const f of formats) {
+    switch (f.format) {
+      case 'starts_with':
+        if (shape.prefix) exact = false
+        shape.prefix = f.prefix ?? ''
+        break
+      case 'ends_with':
+        if (shape.suffix) exact = false
+        shape.suffix = f.suffix ?? ''
+        break
+      case 'includes':
+        if (f.position !== undefined) exact = false
+        shape.includes += f.includes ?? ''
+        break
+      case 'lowercase':
+        shape.lower = true
+        break
+      case 'uppercase':
+        shape.upper = true
+        break
+      default:
+        if (format) exact = false
+        format ??= f
+    }
+  }
+
+  if (format) {
+    // Formats are always validated: several have rules beyond their pattern (checksums, URL parsing),
+    // and length bounds or other formats aren't encoded in it
+    return validated(formatArb(format, maxLength) ?? text(minLength, maxLength), schema, path, ctx)
+  }
+  const arb = shaped(shape, minLength, maxLength, path)
+  return exact && !(shape.lower && shape.upper) ? arb : validated(arb, schema, path, ctx)
+}
+
+interface Shape {
+  prefix: string
+  suffix: string
+  includes: string
+  lower: boolean
+  upper: boolean
+}
+
+function shaped(shape: Shape, minLength: number, maxLength: number | undefined, path: Path) {
+  const fixed = shape.prefix.length + shape.includes.length + shape.suffix.length
+  if (maxLength !== undefined && maxLength < fixed) {
+    throw unsatisfiable(path, `the required prefix, suffix and substrings are longer than ${maxLength}`)
+  }
+  const body = text(Math.max(0, minLength - fixed), maxLength === undefined ? undefined : maxLength - fixed)
+  if (!fixed && !shape.lower && !shape.upper) return body
+  return fc.tuple(body, fc.nat()).map(([s, at]) => {
+    const cased = shape.lower
+      ? s.replace(/[A-Z]/g, (c) => c.toLowerCase())
+      : shape.upper
+        ? s.replace(/[a-z]/g, (c) => c.toUpperCase())
+        : s
+    const i = at % (cased.length + 1)
+    return shape.prefix + cased.slice(0, i) + shape.includes + cased.slice(i) + shape.suffix
+  })
+}
+
+function formatArb(format: FormatDef, maxLength: number | undefined): fc.Arbitrary<string> | undefined {
+  const special = SPECIAL[format.format]?.(format)
+  if (special) return special
+  if (!format.pattern) return undefined
+  try {
+    return fc.stringMatching(format.pattern, maxLength === undefined ? {} : { maxLength })
+  } catch {
+    // fast-check can't generate from every regex, e.g. ones with lookaheads
+    return undefined
+  }
+}
+
+// Formats whose patterns fast-check can't generate from, that Zod checks beyond the pattern, or that a
+// dedicated generator produces several times faster than generating from the pattern
+const SPECIAL: Partial<Record<string, (format: FormatDef) => fc.Arbitrary<string> | undefined>> = {
+  uuid: (format) => uuid(format.version ? Number(format.version.slice(1)) : [1, 2, 3, 4, 5, 6, 7, 8]),
+  guid: () => uuid(),
+  ipv4: () => fc.ipV4(),
+  // Only for Zod's default email pattern: z.email({ pattern }) falls back to generating from that pattern
+  email: (format) => (format.pattern?.source === regexes.email.source ? email : undefined),
+  url: (format) => {
+    const schemes = ['https', 'http', 'ftp', 'ws', 'wss'].filter((s) => !format.protocol || format.protocol.test(s))
+    return fc.webUrl({
+      withQueryParameters: true,
+      withFragments: true,
+      ...(schemes.length ? { validSchemes: schemes } : {}),
+    })
+  },
+  hostname: () => fc.domain(),
+  emoji: () =>
+    fc.string({
+      unit: fc.constantFrom('😀', '🦖', '🔥', '🎉', '👍🏽', '🇸🇪', '❤️', '👨‍👩‍👧'),
+      minLength: 1,
+      maxLength: 4,
+    }),
+  duration: () => duration,
+  base64: () => bytes.map(toBase64),
+  base64url: () => bytes.map((b) => toBase64Url(toBase64(b))),
+  jwt: (format) => jwt(format.alg ?? 'HS256'),
+  credit_card: () => creditCard,
+  iban: () => iban,
+  json_string: () => fc.json(),
+}
+
+// Zod accepts any case; keep some uppercase in the mix for code that compares IDs case-sensitively
+const uuid = (version?: number | number[]) => {
+  const lower = fc.uuid(version === undefined ? {} : { version: version as fc.UuidConstraints['version'] })
+  return fc.oneof({ weight: 3, arbitrary: lower }, { weight: 1, arbitrary: lower.map((u) => u.toUpperCase()) })
+}
+
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+const ALNUM = `${LETTERS}0123456789`
+
+// Built piece by piece to match Zod's default email pattern:
+// (local-segment.)* local-chars local-last-char @ (label.)+ tld
+const email = fc
+  .tuple(
+    fc.array(word(`${ALNUM}_'+-`, 1, 8), { maxLength: 2 }),
+    word(`${ALNUM}_'+-`, 0, 8),
+    pick(`${ALNUM}_+-`),
+    fc.array(fc.tuple(pick(ALNUM), word(`${ALNUM}-`, 0, 10)), { minLength: 1, maxLength: 3 }),
+    word(LETTERS, 2, 6),
+  )
+  .map(
+    ([segments, body, last, labels, tld]) =>
+      `${segments.map((s) => `${s}.`).join('')}${body}${last}@${labels.map(([a, b]) => `${a}${b}.`).join('')}${tld}`,
+  )
+
+const bytes = fc.uint8Array({ maxLength: 48 })
+const toBase64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
+const toBase64Url = (s: string) => s.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const jsonPart = (value: unknown) => toBase64Url(toBase64(new TextEncoder().encode(JSON.stringify(value))))
+
+const jwt = (alg: string) =>
+  fc
+    .tuple(fc.dictionary(fc.string(), fc.jsonValue(), { maxKeys: 4 }), fc.uint8Array({ minLength: 16, maxLength: 64 }))
+    .map(
+      ([claims, signature]) =>
+        `${jsonPart({ alg, typ: 'JWT' })}.${jsonPart(claims)}.${toBase64Url(toBase64(signature))}`,
+    )
+
+const duration = fc
+  .record(
+    { Y: fc.nat(99), M: fc.nat(11), D: fc.nat(30), H: fc.nat(23), Mi: fc.nat(59), S: fc.nat(59) },
+    { requiredKeys: [] },
+  )
+  .map((p) => {
+    const part = (n: number | undefined, unit: string) => (n === undefined ? '' : `${n}${unit}`)
+    const date = part(p.Y, 'Y') + part(p.M, 'M') + part(p.D, 'D')
+    const time = part(p.H, 'H') + part(p.Mi, 'M') + part(p.S, 'S')
+    return date || time ? `P${date}${time && `T${time}`}` : 'P0D'
+  })
+
+// The digit that makes a card number pass the Luhn checksum
+function luhnDigit(digits: number[]): number {
+  let sum = 0
+  for (let i = 0; i < digits.length; i++) {
+    let d = digits[digits.length - 1 - i]!
+    if (i % 2 === 0) {
+      d *= 2
+      if (d > 9) d -= 9
+    }
+    sum += d
+  }
+  return (10 - (sum % 10)) % 10
+}
+
+const creditCard = fc
+  .array(fc.integer({ min: 0, max: 9 }), { minLength: 12, maxLength: 18 })
+  .map((digits) => digits.join('') + luhnDigit(digits))
+
+// The two check digits that make an IBAN pass its mod-97 checksum
+function ibanCheckDigits(country: string, bban: string): string {
+  const numeric = (bban + country + '00').replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55))
+  let remainder = 0
+  for (const digit of numeric) remainder = (remainder * 10 + Number(digit)) % 97
+  return String(98 - remainder).padStart(2, '0')
+}
+
+const iban = fc
+  .tuple(fc.stringMatching(/^[A-Z]{2}$/), fc.stringMatching(/^[A-Z0-9]{11,30}$/))
+  .map(([country, bban]) => country + ibanCheckDigits(country, bban) + bban)

@@ -1,0 +1,285 @@
+import fastCheck from 'fast-check'
+import { describe, expect, test } from 'vitest'
+import * as z from 'zod'
+import { check, CheckFailure, fc, invalid, parsed, valid, zz } from '../src/index.js'
+
+const LineItem = z.object({ price: z.number().nonnegative().max(1e6), qty: z.int().min(1).max(100) })
+const Order = z.object({ items: z.array(LineItem).max(20), coupon: z.string().optional() })
+const Money = z.number().nonnegative()
+
+const subtotal = (order: z.output<typeof Order>) => order.items.reduce((sum, item) => sum + item.price * item.qty, 0)
+
+// Stands in for code that blows up on bad input, deterministically
+const crashesOnInvalid = (raw: unknown) => {
+  if (!Order.safeParse(raw).success) throw new TypeError('boom')
+  return 'ok'
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    options?: ErrorOptions,
+  ) {
+    super(`HTTP ${status}`, options)
+  }
+}
+
+/** The CheckFailure a check() run ends with */
+async function failure(run: Promise<void>): Promise<CheckFailure> {
+  const error = await run.then(
+    () => undefined,
+    (e: unknown) => e,
+  )
+  expect(error).toBeInstanceOf(CheckFailure)
+  return error as CheckFailure
+}
+
+describe('check passes', () => {
+  test('code that validates and handles every valid input', async () => {
+    await check((raw) => subtotal(Order.parse(raw)), { input: Order, output: Money })
+  })
+
+  test('async code', async () => {
+    await check(async (raw) => subtotal(await Order.parseAsync(raw)), { input: Order, output: Money })
+  })
+
+  test('code that wraps the ZodError in its own error', async () => {
+    const handler = (raw: unknown) => {
+      const parsed = Order.safeParse(raw)
+      if (!parsed.success) throw new HttpError(400, { cause: parsed.error })
+      return subtotal(parsed.data)
+    }
+    await check(handler, { input: Order, output: Money })
+  })
+
+  test("code that rejects with its own errors, under rejects: 'throws'", async () => {
+    const handler = (raw: unknown) => {
+      if (!Order.safeParse(raw).success) throw new HttpError(400)
+      return 'ok'
+    }
+    await check(handler, { input: Order, rejects: 'throws' })
+  })
+
+  test('code that returns an error result, with a predicate', async () => {
+    const handler = (raw: unknown) => {
+      const parsed = Order.safeParse(raw)
+      return parsed.success ? { ok: true as const, total: subtotal(parsed.data) } : { ok: false as const }
+    }
+    await check(handler, {
+      input: Order,
+      rejects: (outcome) => !outcome.threw && (outcome.value as { ok: boolean }).ok === false,
+    })
+  })
+
+  test('rejects: false skips invalid input', async () => {
+    await check((raw) => subtotal(raw as z.output<typeof Order>), { input: Order, rejects: false })
+  })
+})
+
+describe('check fails, with a report', () => {
+  test('when valid input makes the code throw', async () => {
+    function applyCoupon(raw: unknown) {
+      return Order.parse(raw).coupon!.toUpperCase()
+    }
+    const error = await failure(check(applyCoupon, { input: Order }))
+    expect(error.pass).toBe('valid')
+    expect(error.message).toMatch(/^applyCoupon threw on valid input\n\n {2}input +\{/)
+    expect(error.message).toMatch(/\n {2}found +on run \d+(, then simplified \d+ times?)?\n/)
+    expect(error.message).toMatch(/\n {2}rerun just this +replay: 'valid:-?\d+:[\d:]+'\n/)
+    expect(error.message).toMatch(/\n {2}always test it +examples: \[\{.*\}\]\n/)
+    expect(error.message).toMatch(/\n\nThrown by applyCoupon: TypeError: Cannot read properties of undefined/)
+    expect(error.thrown).toBeInstanceOf(TypeError)
+    // The stack leads to the line in fn that threw, not into zodzilla or fast-check
+    const firstFrame = error.stack?.split('\n').find((line) => /^\s+at /.test(line))
+    expect(firstFrame).toMatch(/applyCoupon .*check\.test\.ts/)
+  })
+
+  test("when the result doesn't match the output schema", async () => {
+    const averagePrice = (raw: unknown) => {
+      const order = Order.parse(raw)
+      return subtotal(order) / order.items.length
+    }
+    const error = await failure(check(averagePrice, { input: Order, output: Money }))
+    expect(error.message).toMatch(/^averagePrice returned a value that doesn't match the output schema\n/)
+    expect(error.message).toMatch(
+      /\n {2}returned +Number\.NaN\n {2}mismatch +\(root\): Invalid input: expected number, received NaN/,
+    )
+    // Nothing threw, so the stack leads to the check() call
+    expect(error.stack?.split('\n').find((line) => /^\s+at /.test(line))).toMatch(/check\.test\.ts/)
+  })
+
+  test("when code doesn't validate its input", async () => {
+    // Depending on which invalid input comes first, this crashes or carries on regardless
+    const handler = (raw: unknown) => subtotal(raw as z.output<typeof Order>)
+    const error = await failure(check(handler, { input: Order }))
+    expect(error.pass).toBe('invalid')
+    expect(error.message).toMatch(/^handler (crashed on|accepted) invalid input/)
+  })
+
+  test('when invalid input crashes the code instead of being rejected', async () => {
+    const error = await failure(check(crashesOnInvalid, { input: Order }))
+    expect(error.message).toMatch(/^crashesOnInvalid crashed on invalid input instead of rejecting it\n/)
+    expect(error.message).toMatch(/\n {2}why bad +\S.*: \S/)
+    expect(error.message).toMatch(/Thrown by crashesOnInvalid: TypeError: boom/)
+  })
+
+  test('when invalid input is silently accepted', async () => {
+    const handler = (raw: unknown) => {
+      const parsed = Order.safeParse(raw)
+      return parsed.success ? subtotal(parsed.data) : 0
+    }
+    const error = await failure(check(handler, { input: Order }))
+    expect(error.message).toMatch(/^handler accepted invalid input\n/)
+    expect(error.message).toMatch(/\n {2}returned +0\n/)
+  })
+
+  test('when invalid input is rejected with an error that is not a ZodError', async () => {
+    const handler = (raw: unknown) => {
+      if (!Order.safeParse(raw).success) throw new HttpError(400)
+      return 'ok'
+    }
+    const error = await failure(check(handler, { input: Order }))
+    expect(error.message).toMatch(/^handler threw on invalid input, but not a ZodError\. .*rejects: 'throws'/)
+  })
+
+  test("when code crashes on invalid input, even under rejects: 'throws'", async () => {
+    const error = await failure(check(crashesOnInvalid, { input: Order, rejects: 'throws' }))
+    expect(error.message).toMatch(/^crashesOnInvalid crashed on invalid input/)
+  })
+
+  test('when a rejects predicate is not satisfied', async () => {
+    const error = await failure(check(crashesOnInvalid, { input: Order, rejects: (outcome) => !outcome.threw }))
+    expect(error.message).toMatch(/^crashesOnInvalid's response to invalid input didn't satisfy rejects/)
+  })
+})
+
+describe('allowErrors', () => {
+  class NotFound extends Error {}
+  const findOrder = (raw: unknown) => {
+    const order = Order.parse(raw)
+    if (order.items.length === 0) throw new NotFound('no items')
+    return subtotal(order)
+  }
+
+  test('without it, errors that are part of the contract fail the check', async () => {
+    const error = await failure(check(findOrder, { input: Order }))
+    expect(error.thrown).toBeInstanceOf(NotFound)
+  })
+
+  test('takes error classes', async () => {
+    await check(findOrder, { input: Order, allowErrors: [NotFound] })
+  })
+
+  test('takes a predicate', async () => {
+    await check(findOrder, { input: Order, allowErrors: (e) => e instanceof Error && e.message === 'no items' })
+  })
+
+  test("doesn't excuse mishandling invalid input", async () => {
+    const lookup = (_raw: unknown) => {
+      throw new NotFound('never validates')
+    }
+    const error = await failure(check(lookup, { input: Order, allowErrors: [NotFound] }))
+    expect(error.pass).toBe('invalid')
+  })
+})
+
+describe("given: 'parsed'", () => {
+  const Settings = z.object({ currency: z.enum(['usd', 'eur']).default('usd'), limit: z.int().min(1).default(10) })
+  const label = (settings: z.output<typeof Settings>) => `${settings.currency.toUpperCase()} x${settings.limit}`
+
+  test('passes parsed values, with defaults applied', async () => {
+    await check(label, { input: Settings, given: 'parsed' })
+  })
+
+  test('where raw input would crash the same code', async () => {
+    const error = await failure(check(label as (raw: unknown) => string, { input: Settings, rejects: false }))
+    expect(error.message).toMatch(/^label threw on valid input/)
+  })
+
+  test('has no rejects option, since nothing invalid is passed', () => {
+    // Never called: this only checks the types
+    const typesOnly = () =>
+      // @ts-expect-error rejects doesn't apply when fn only gets parsed values
+      check(label, { input: Settings, given: 'parsed', rejects: 'throws' })
+    expect(typesOnly).toBeTypeOf('function')
+  })
+})
+
+describe('examples', () => {
+  const SECRET = 'LAUNCH-2026'
+  const launch = (raw: unknown) => {
+    const order = Order.parse(raw)
+    if (order.coupon === SECRET) throw new TypeError('coupon table missing')
+    return subtotal(order)
+  }
+
+  test('random runs miss a rare input', async () => {
+    await check(launch, { input: Order })
+  })
+
+  test('a pinned example always runs', async () => {
+    const error = await failure(check(launch, { input: Order, examples: [{ items: [], coupon: SECRET }] }))
+    expect(error.input).toEqual({ items: [], coupon: SECRET })
+  })
+
+  test('invalid examples go to the invalid pass', async () => {
+    const handler = (raw: unknown) => {
+      if ((raw as { items?: unknown })?.items === 'all') return 0
+      return subtotal(Order.parse(raw))
+    }
+    await check(handler, { input: Order })
+    const error = await failure(check(handler, { input: Order, examples: [{ items: 'all' }] }))
+    expect(error.pass).toBe('invalid')
+    expect(error.input).toEqual({ items: 'all' })
+  })
+})
+
+describe('replay', () => {
+  const buggy = (raw: unknown) => Order.parse(raw).coupon!.length
+
+  test('re-runs exactly the reported case', async () => {
+    const first = await failure(check(buggy, { input: Order }))
+    const again = await failure(check(buggy, { input: Order, replay: first.replay }))
+    expect(again.input).toEqual(first.input)
+    expect(again.message).toMatch(/found +on run 1\n/)
+  })
+
+  test('passes once the bug is fixed', async () => {
+    const first = await failure(check(buggy, { input: Order }))
+    await check((raw) => Order.parse(raw).coupon?.length ?? 0, { input: Order, replay: first.replay })
+  })
+
+  test('rejects a malformed replay', async () => {
+    await expect(check(buggy, { input: Order, replay: 'nope' })).rejects.toThrow(
+      /replay should be copied from a failure report/,
+    )
+  })
+
+  test('a seed reproduces the same failure', async () => {
+    const first = await failure(check(buggy, { input: Order, seed: 42 }))
+    const second = await failure(check(buggy, { input: Order, seed: 42 }))
+    expect(second.input).toEqual(first.input)
+    expect(second.replay).toBe(first.replay)
+  })
+})
+
+describe('exports', () => {
+  test('zz carries the whole API under one name', () => {
+    expect(zz.check).toBe(check)
+    expect(zz.valid).toBe(valid)
+    expect(zz.parsed).toBe(parsed)
+    expect(zz.invalid).toBe(invalid)
+    expect(zz.CheckFailure).toBe(CheckFailure)
+  })
+
+  test('fc is fast-check, so overrides need no extra import', () => {
+    expect(fc).toBe(fastCheck)
+    expect(zz.fc).toBe(fastCheck)
+  })
+})
+
+test('reports call an anonymous function "fn"', async () => {
+  const error = await failure(check((raw) => Order.parse(raw).coupon!.length, { input: Order }))
+  expect(error.message).toMatch(/^fn threw on valid input/)
+  expect(error.message).toMatch(/Thrown by fn: TypeError/)
+})

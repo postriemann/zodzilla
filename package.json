@@ -1,0 +1,40 @@
+{
+  "name": "zodzilla",
+  "version": "0.0.0",
+  "description": "Fuzz code that takes Zod inputs, using fast-check",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "bench": "tsc -p tsconfig.build.json && node bench/throughput.mjs",
+    "build": "tsc -p tsconfig.build.json",
+    "format": "oxfmt && nixfmt flake.nix",
+    "format:check": "oxfmt --check && nixfmt --check flake.nix",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run",
+    "test:deep": "NUM_RUNS=3000 vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@fast-check/vitest": "^0.6.1",
+    "@hono/zod-validator": "^0.9.1",
+    "@trpc/server": "^11.36.3",
+    "@types/node": "^26.6.11",
+    "fast-check": "^4.11.0",
+    "hono": "^4.13.23",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "fast-check": "^4.0.0",
+    "zod": "^4.0.0"
+  }
+}

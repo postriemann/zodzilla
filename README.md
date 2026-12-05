@@ -1,0 +1,302 @@
+# zodzilla
+
+Finds the requests that break your API. Give it an endpoint and the Zod schema for its body, and it sends a few hundred made-up requests: good ones your endpoint should handle, and bad ones it should turn away. When one breaks it, you get the simplest request that does, and the line of your code that crashed.
+
+This is called fuzzing. You don't need to know anything about it to use zodzilla.
+
+```ts
+test('POST /orders', () => zz.checkRoute(app.fetch, { method: 'POST', path: '/orders', body: CreateOrder }))
+```
+
+It works with Zod 4, any test runner, tRPC, and any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers. There's also `zz.check` for plain functions.
+
+## What it finds
+
+- Good requests that crash your endpoint, or get a 4xx you didn't mean
+- Bad requests your endpoint lets through when it should send back a 400
+- Broken JSON that crashes your endpoint instead of getting a 400
+- Responses that don't match the shape you said they'd have
+
+The good requests aren't polite. They use empty strings, missing optional fields, accented, non-Latin and control characters, numbers right on their limits, and the odd field you didn't ask for. Each bad request breaks one rule: a number one past its limit, a missing field, a field of the wrong type, text that isn't an email, JSON cut off half way.
+
+## Quick start
+
+```sh
+pnpm add -D zodzilla zod fast-check vitest
+```
+
+zodzilla is built on [fast-check](https://fast-check.dev), so that goes in too. You won't need to use it directly.
+
+Say you have this Hono app. It has a bug: a coupon code nobody's set up crashes it.
+
+```ts
+// app.ts
+import { zValidator } from '@hono/zod-validator'
+import { Hono } from 'hono'
+import * as z from 'zod'
+
+const COUPONS: Record<string, { percent: number }> = { VIP10: { percent: 10 } }
+
+export const CreateOrder = z.object({
+  items: z.array(z.object({ sku: z.string(), qty: z.int().min(1) })).min(1),
+  coupon: z.string().optional(),
+})
+
+export const app = new Hono()
+
+app.post('/orders', zValidator('json', CreateOrder), (c) => {
+  const order = c.req.valid('json')
+  const discount = order.coupon ? COUPONS[order.coupon].percent : 0
+  return c.json({ id: crypto.randomUUID(), discount }, 201)
+})
+```
+
+Add a test next to it:
+
+```ts
+// app.test.ts
+import { test } from 'vitest'
+import { zz } from 'zodzilla'
+import { app, CreateOrder } from './app'
+
+test('POST /orders', () => zz.checkRoute(app.fetch, { method: 'POST', path: '/orders', body: CreateOrder }))
+```
+
+and run it with `pnpm vitest`. Each check sends 200 requests, 100 good and 100 bad. Against an app like this one that takes a fraction of a second.
+
+## Reading a report
+
+```
+CheckFailure: POST /orders returned 500 for a valid body
+
+  body             {"items":[{"sku":"","qty":1}],"coupon":" "}
+  status           500
+  response         Internal Server Error
+  found            on run 2, then simplified 6 times
+  rerun just this  replay: 'valid:1:1:0:0:0:0:3:1'
+  always test it   examples: [{"items":[{"sku":"","qty":1}],"coupon":" "}]
+
+Logged while handling it: TypeError: Cannot read properties of undefined (reading 'percent')
+ ❯ app.ts:16:57
+     15|   const order = c.req.valid('json')
+     16|   const discount = order.coupon ? COUPONS[order.coupon].percent : 0
+       |                                                         ^
+```
+
+- **body** is the request that broke it. zodzilla found a failing request on its second try, then cut it down six times to the simplest one that still fails: one item, and a coupon code of a single space.
+- **status** and **response** are what your endpoint sent back.
+- **Logged while handling it** is the error your server logged, and the code below it is the line that crashed. Hono turned the crash into a plain 500, but zodzilla caught the log on the way.
+
+## Fixing a bug
+
+The last two lines of the report are there to copy.
+
+While you fix it, add the `rerun just this` line to the options. The test then sends just that one request, so it's quick to rerun as you go, and it passes once the bug's gone:
+
+```ts
+zz.checkRoute(app.fetch, {
+  method: 'POST',
+  path: '/orders',
+  body: CreateOrder,
+  replay: 'valid:1:1:0:0:0:0:3:1',
+})
+```
+
+Once it's fixed, swap `replay` for the `always test it` line. That request then gets sent first on every run, so the bug can't quietly come back:
+
+```ts
+  examples: [{"items":[{"sku":"","qty":1}],"coupon":" "}],
+```
+
+## Bad requests
+
+An endpoint should turn a bad request away with a 400 (or a 422). This one reads the body without checking it:
+
+```ts
+app.post('/signup', async (c) => {
+  const { email } = await c.req.json()
+  return c.json({ welcome: email.toLowerCase() }, 201)
+})
+```
+
+```
+CheckFailure: POST /signup returned 500 for an invalid body, instead of rejecting it with 400 or 422
+
+  body             "1970-01-01T00:00:00.000Z"
+  why bad          body: Invalid input: expected object, received string
+  status           500
+  response         Internal Server Error
+```
+
+**why bad** says which rule the request broke. Here the body is a string rather than an object, so there's no email to read. The fix is to check the body before using it: `zValidator('json', Signup)` in Hono, or `Signup.safeParse(body)` anywhere else.
+
+## Your framework
+
+`checkRoute` takes any function that gets a `Request` and returns a `Response`, or a promise of one.
+
+| Framework            | Pass                                                              |
+| -------------------- | ----------------------------------------------------------------- |
+| Hono                 | `app.fetch`                                                       |
+| Elysia               | `app.handle`                                                      |
+| Next.js (app router) | The `POST`, `PUT`, `PATCH` or `DELETE` exported from a `route.ts` |
+| tRPC                 | A caller, or the fetch adapter. See [tRPC](#trpc)                 |
+| Express, Fastify     | Not supported yet, as their handlers don't take a `Request`       |
+
+Next.js handlers that use `cookies()` or `headers()` from `next/headers` need Next's request context, so they won't run here.
+
+## tRPC
+
+The simplest way is to check a procedure through a caller. It needs no server, and covers queries as well as mutations:
+
+```ts
+import { TRPCError } from '@trpc/server'
+import { zz } from 'zodzilla'
+
+const caller = createCaller({}) // your context goes here
+
+test('orders.create', () =>
+  zz.check(caller.orders.create, {
+    input: CreateOrder,
+    allowErrors: (e) => e instanceof TRPCError && e.code !== 'INTERNAL_SERVER_ERROR',
+  }))
+```
+
+tRPC turns bad input away with a `BAD_REQUEST` error caused by the `ZodError`, which is what `zz.check` expects, so there's nothing to set for that. `allowErrors` lets the procedure throw its own errors on good input, like `NOT_FOUND`. It leaves out `INTERNAL_SERVER_ERROR` because that's how tRPC hands back a crash, and crashes are what you want to hear about:
+
+```
+CheckFailure: orders.create threw on valid input
+
+  input            {"items":[{"sku":"","qty":1}],"coupon":" "}
+  ...
+
+Thrown by orders.create: TRPCError: Cannot read properties of undefined (reading 'percent')
+ ❯ router.ts:16:61
+     16|       const discount = input.coupon ? COUPONS[input.coupon].percent : 0
+       |                                                             ^
+```
+
+To check a mutation over HTTP instead, go through tRPC's fetch adapter. Queries are GET requests, so they can't be checked this way yet.
+
+```ts
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch'
+
+const handler = (req: Request) =>
+  fetchRequestHandler({
+    endpoint: '/trpc',
+    req,
+    router: appRouter,
+    createContext: () => ({}),
+    // tRPC doesn't log crashes itself. Logging them here lets the report show the line that crashed
+    onError: ({ error }) => console.error(error),
+  })
+
+test('POST /trpc/orders.create', () =>
+  zz.checkRoute(handler, { method: 'POST', path: '/trpc/orders.create', body: CreateOrder }))
+```
+
+tRPC wraps a successful result as `{ "result": { "data": ... } }`, so a `response` schema needs the same wrapping.
+
+## Options
+
+Only `method`, `path` and `body` are needed.
+
+| Option         | What it's for                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------- |
+| `method`       | `POST`, `PUT`, `PATCH` or `DELETE`                                                                 |
+| `path`         | Where the requests go, like `/orders`                                                              |
+| `body`         | The Zod schema for the JSON body                                                                   |
+| `response`     | A schema the JSON response must match, when a good request succeeds                                |
+| `allowStatus`  | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure |
+| `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                          |
+| `headers`      | Headers to send with every request, like an auth token                                             |
+| `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                              |
+| `replay`       | Rerun just one earlier failure                                                                     |
+| `numRuns`      | How many good and how many bad requests to send. Default 100 each                                  |
+| `seed`         | Send the same requests on every run                                                                |
+
+## Good to know
+
+- **Bodies are JSON.** A schema using `z.date()`, `z.bigint()` or `z.map()` can't arrive as JSON, and zodzilla will say so. Use `z.coerce.date()` or `z.iso.datetime()` for dates.
+- **JSON bodies only, for now.** GET requests, query strings and path parameters aren't supported yet.
+- **Your server's error logs are held back.** While a check runs, anything logged with `console.error` is caught rather than printed, so one bug doesn't fill your terminal. The log from the failing request goes in the report.
+- **Requests are real.** An endpoint that writes to a database writes a row per request, so point checks at a test database.
+- **Some rules random data won't hit.** A `.refine()` that compares two fields, like a password and its confirmation, almost never holds for made-up values. zodzilla tells you which field, and you can show it how to make good ones. See [Custom values](#custom-values).
+- **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job.
+
+## Testing functions
+
+Not everything is an endpoint. `zz.check` does the same for any function that takes input you check with Zod:
+
+```ts
+test('createOrder', () => zz.check(createOrder, { input: CreateOrder }))
+```
+
+Good input must not make it throw. Bad input must make it throw a `ZodError`, or an error with one as its `cause`. Reports look the same as for endpoints.
+
+| Option                                  | What it's for                                                                                                                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`                                 | The Zod schema for the function's argument                                                                                                                                 |
+| `output`                                | A schema for what it returns                                                                                                                                               |
+| `allowErrors`                           | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |
+| `given: 'parsed'`                       | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
+| `rejects`                               | How it turns bad input away, if not with a `ZodError`: `'throws'` (any error that isn't a crash like a `TypeError`), a function that decides, or `false` to skip bad input |
+| `examples`, `replay`, `numRuns`, `seed` | As for `checkRoute`                                                                                                                                                        |
+
+## Custom values
+
+`z.custom()` and `z.instanceof()` can't be looked inside, and some `.refine()`s are too strict for random values. When zodzilla meets one it says which field. Show it how to make values for that schema with `zz.override` and a [fast-check arbitrary](https://fast-check.dev/docs/core-blocks/arbitraries/):
+
+```ts
+import { fc, zz } from 'zodzilla'
+
+const Signup = z.object({ password: z.string().min(8), confirm: z.string() }).refine((s) => s.password === s.confirm)
+
+const matching = fc.string({ minLength: 8 }).map((password) => ({ password, confirm: password }))
+
+zz.checkRoute(app.fetch, {
+  method: 'POST',
+  path: '/signup',
+  body: Signup,
+  overrides: [zz.override(Signup, matching)],
+})
+```
+
+The override is keyed by the schema object itself, so it applies wherever that schema is used.
+
+## Seeing what it sends
+
+```ts
+import { fc, zz } from 'zodzilla'
+
+console.log(fc.sample(zz.valid(CreateOrder), 5)) // good bodies
+console.log(fc.sample(zz.invalid(CreateOrder), 5).map((bad) => bad.value)) // bad ones
+```
+
+`zz.valid`, `zz.parsed` and `zz.invalid` are fast-check arbitraries, so if you already write property tests, for example with [@fast-check/vitest](https://www.npmjs.com/package/@fast-check/vitest), you can use them directly. If you do use `@fast-check/vitest`, set `numRuns` per check rather than globally with `fc.configureGlobal`, which makes its plain `test()` run every test body that many times.
+
+## Reference
+
+|                                   |                                                                                           |
+| --------------------------------- | ----------------------------------------------------------------------------------------- |
+| `zz.checkRoute(handler, options)` | Check an endpoint                                                                         |
+| `zz.check(fn, options)`           | Check a function                                                                          |
+| `zz.valid(schema)`                | Generates values the schema accepts                                                       |
+| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                            |
+| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says |
+| `zz.override(schema, arbitrary)`  | An entry for `overrides`                                                                  |
+| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                            |
+| `fc`                              | fast-check                                                                                |
+
+A failed check throws a `CheckFailure`, with `pass` (`'valid'` or `'invalid'`), `input`, `replay` and `thrown` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
+
+Every check and generator also takes `overrides`, `extraKeys` (add unknown fields to some objects, default `true`), `maxRejections` (how many made-up values a strict rule can turn down in a row before zodzilla gives up, default 1000) and `maxDepth` (how deep `z.lazy` schemas nest, default 5).
+
+## Development
+
+```sh
+nix develop      # or direnv allow
+pnpm install
+pnpm test
+pnpm typecheck
+pnpm bench       # values generated and checks run per second
+```
