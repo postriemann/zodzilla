@@ -228,6 +228,7 @@ Only `method`, `path` and `body` are needed.
 - **A schema that accepts anything can't tell good input from bad.** A `.catch()` or `z.unknown()` makes every value valid, so zodzilla warns once, skips the bad-input pass, and the good inputs it sends may look nothing like real ones. If the schema wraps a stricter one, point zodzilla at that.
 - **Lengths reach their limits.** Strings up to 1,000 characters, and arrays and sets up to 100 items, now and then come out at exactly their max length, one under it, or their min, so a limit that spans fields (a full name of at most 70 characters, say) gets tested. Longer limits are left alone, since values that big get slow to build on every run.
 - **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job.
+- **Deep runs need more time.** Nested schemas can run at only a few hundred checks a second, so `numRuns` in the thousands can outlast Vitest's default 5 second timeout. Give that test a timeout of its own, as the third argument to `test` (`60_000`, say), or raise `testTimeout` in your Vitest config.
 
 ## Testing functions
 
