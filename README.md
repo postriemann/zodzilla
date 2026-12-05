@@ -73,7 +73,7 @@ CheckFailure: POST /orders returned 500 for a valid body
   status           500
   response         Internal Server Error
   found            on run 2, then simplified 6 times
-  rerun just this  replay: 'valid:1:1:0:0:0:0:3:1'
+  rerun just this  replay: 'valid:1:1:0*4:3:1'
   always test it   examples: [{"items":[{"sku":"","qty":1}],"coupon":" "}]
 
 Logged while handling it: TypeError: Cannot read properties of undefined (reading 'percent')
@@ -98,7 +98,7 @@ zz.checkRoute(app.fetch, {
   method: 'POST',
   path: '/orders',
   body: CreateOrder,
-  replay: 'valid:1:1:0:0:0:0:3:1',
+  replay: 'valid:1:1:0*4:3:1',
 })
 ```
 

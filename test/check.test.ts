@@ -85,7 +85,7 @@ describe('check fails, with a report', () => {
     expect(error.pass).toBe('valid')
     expect(error.message).toMatch(/^applyCoupon threw on valid input\n\n {2}input +\{/)
     expect(error.message).toMatch(/\n {2}found +on run \d+(, then simplified \d+ times?)?\n/)
-    expect(error.message).toMatch(/\n {2}rerun just this +replay: 'valid:-?\d+:[\d:]+'\n/)
+    expect(error.message).toMatch(/\n {2}rerun just this +replay: 'valid:-?\d+:[\d:*]+'\n/)
     expect(error.message).toMatch(/\n {2}always test it +examples: \[\{.*\}\]\n/)
     expect(error.message).toMatch(/\n\nThrown by applyCoupon: TypeError: Cannot read properties of undefined/)
     expect(error.thrown).toBeInstanceOf(TypeError)
@@ -305,5 +305,27 @@ describe('an input schema that accepts any value', () => {
     await check((raw) => Loose.parse(raw), { input: Loose, name: 'countItems' })
     expect(warn).toHaveBeenCalledTimes(1)
     expect(String(warn.mock.calls[0]?.[0])).toMatch(/countItems accepts any value.*point zodzilla at/s)
+  })
+})
+
+describe('replay tokens', () => {
+  // Shrinking 100 numbers down takes many steps, which makes a long path
+  const Numbers = z.array(z.int().min(0).max(1000)).length(100)
+  const noBigOnes = (raw: unknown) => {
+    if (Numbers.parse(raw).some((n) => n > 10)) throw new Error('too big')
+  }
+  const expand = (token: string) =>
+    token.replace(/(\d+)\*(\d+)/g, (_, value: string, times: string) => Array(Number(times)).fill(value).join(':'))
+
+  test('are compact, with repeated steps run-length encoded', async () => {
+    const first = await failure(check(noBigOnes, { input: Numbers, seed: 1, rejects: false }))
+    expect(first.replay).toMatch(/\d+\*\d+/)
+    expect(first.replay.length).toBeLessThan(expand(first.replay).length)
+  })
+
+  test('still accept the long form from v0.1.0', async () => {
+    const first = await failure(check(noBigOnes, { input: Numbers, seed: 1, rejects: false }))
+    const again = await failure(check(noBigOnes, { input: Numbers, rejects: false, replay: expand(first.replay) }))
+    expect(again.input).toEqual(first.input)
   })
 })

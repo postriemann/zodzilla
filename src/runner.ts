@@ -79,7 +79,7 @@ export async function runPass<T>(
   // Anything else escaped from zodzilla or fast-check itself, so surface it untouched
   if (!(verdict instanceof Verdict) || !details.counterexample) throw verdict
   const { input, rows, pin } = present(details.counterexample[0])
-  const token = `${pass}:${details.seed}:${details.counterexamplePath}`
+  const token = `${pass}:${details.seed}:${compactPath(details.counterexamplePath ?? '')}`
   const simplified = details.numShrinks ? `, then simplified ${plural(details.numShrinks, 'time')}` : ''
   const lines = [
     verdict.message,
@@ -118,11 +118,34 @@ export interface Replay {
 export function parseReplay(token: string | undefined): Replay | undefined {
   if (token === undefined) return undefined
   const [pass, seed, ...path] = token.split(':')
-  if ((pass !== 'valid' && pass !== 'invalid') || !seed || !/^-?\d+$/.test(seed) || !path.length) {
+  const steps = path.every((step) => /^\d+(\*\d+)?$/.test(step))
+  if ((pass !== 'valid' && pass !== 'invalid') || !seed || !/^-?\d+$/.test(seed) || !path.length || !steps) {
     throw new ZodzillaError(`replay should be copied from a failure report, like 'valid:1234:0:0'; got '${token}'`)
   }
-  return { pass, seed: Number(seed), path: path.join(':') }
+  return { pass, seed: Number(seed), path: expandPath(path) }
 }
+
+// A fast-check path is one step per run and shrink. After many shrinks it's mostly runs of the same step,
+// so those are written as step*count: 0:0:0:0 is 0*4. Tokens without a * (from v0.1.0) read as before
+function compactPath(path: string): string {
+  const steps = path.split(':')
+  const out: string[] = []
+  for (let i = 0; i < steps.length;) {
+    let end = i
+    while (end < steps.length && steps[end] === steps[i]) end++
+    out.push(end - i >= 3 ? `${steps[i]}*${end - i}` : steps.slice(i, end).join(':'))
+    i = end
+  }
+  return out.join(':')
+}
+
+const expandPath = (steps: string[]) =>
+  steps
+    .flatMap((step) => {
+      const [value, times] = step.split('*')
+      return times === undefined ? [value] : Array<string | undefined>(Number(times)).fill(value)
+    })
+    .join(':')
 
 // zodzilla's own frames and fast-check's are noise in a report about the caller's code
 const ownDir = new URL('.', import.meta.url).pathname
