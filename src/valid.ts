@@ -20,6 +20,7 @@ import {
 import { bigintArb, dateArb, numberArb } from './numbers.js'
 import type { Options } from './options.js'
 import { stringArb } from './strings.js'
+import { unionOptions } from './union.js'
 
 /** Values the schema accepts, shaped like what you'd pass to schema.parse() */
 export function valid<S extends Schema>(schema: S, options: Options = {}): fc.Arbitrary<core.input<S>> {
@@ -123,9 +124,19 @@ function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> 
     case 'record':
       return recordArb(schema, def, path, ctx)
     case 'union': {
-      const options = def.options.filter((option) => defOf(option).type !== 'never')
-      if (!options.length) throw new ZodzillaError(`${formatPath(path)} is a union with no possible options`)
-      const arb = fc.oneof(depthOptions(ctx), ...options.map((option) => arbitrary(option, path, ctx)))
+      const choices = def.options.flatMap((option, i) =>
+        defOf(option).type === 'never'
+          ? []
+          : [
+              {
+                arb: arbitrary(option, path, ctx),
+                schema: option,
+                label: `union option ${i + 1} of ${def.options.length}`,
+              },
+            ],
+      )
+      if (!choices.length) throw new ZodzillaError(`${formatPath(path)} is a union with no possible options`)
+      const arb = fc.oneof(depthOptions(ctx), ...unionOptions(choices, () => formatPath(path)))
       // z.xor() needs exactly one option to match, which picking a single option doesn't guarantee
       const exclusive = def.inclusive === false && !('discriminator' in def)
       return exclusive ? validated(arb, schema, path, ctx) : arb

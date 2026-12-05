@@ -223,6 +223,7 @@ Only `method`, `path` and `body` are needed.
 - **Your server's error logs are held back.** While a check runs, anything logged with `console.error` is caught rather than printed, so one bug doesn't fill your terminal. The log from the failing request goes in the report.
 - **Requests are real.** An endpoint that writes to a database writes a row per request, so point checks at a test database.
 - **Some rules random data won't hit.** A `.refine()` that compares two fields, like a password and its confirmation, almost never holds for made-up values. zodzilla tells you which field, and you can show it how to make good ones. See [Custom values](#custom-values).
+- **In a union, one option zodzilla can't generate doesn't stop the rest.** It warns once, naming the option, and generates from the other options, so that one goes untested until you give it an override. It only fails when none of the options can be generated.
 - **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job.
 
 ## Testing functions

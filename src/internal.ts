@@ -30,6 +30,15 @@ export function formatPath(path: Path, root = '(root)'): string {
   return out || root
 }
 
+const warned = new WeakSet<object>()
+
+/** Warns once per key (a schema, usually) for the life of the process, about something going untested */
+export function warnOnce(key: object, message: string) {
+  if (warned.has(key)) return
+  warned.add(key)
+  console.warn(`zodzilla: ${message}`)
+}
+
 export const issueList = (issues: readonly core.$ZodIssue[], root?: string) =>
   issues.map((issue) => `${formatPath(issue.path, root)}: ${issue.message}`).join('; ')
 

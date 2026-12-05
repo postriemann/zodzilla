@@ -1,8 +1,8 @@
 import { it } from '@fast-check/vitest'
 import fc from 'fast-check'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as z from 'zod'
-import { override, parsed, valid, ZodzillaError } from '../src/index.js'
+import { CheckFailure, check, override, parsed, valid, ZodzillaError } from '../src/index.js'
 import { schemas } from './schemas.js'
 
 describe('valid', () => {
@@ -28,6 +28,88 @@ describe('parsed', () => {
       expect(Object.keys(value).every((key) => key === 'a' || key === 'b')).toBe(true)
     },
   )
+})
+
+describe('unions', () => {
+  // The second option's refine almost never agrees with its regex, so it can't be generated
+  const unionWithADeadOption = () =>
+    z.union([
+      z.string().regex(/^a:[^:]+$/),
+      z
+        .string()
+        .regex(/^b:[^:]+$/)
+        .refine((s) => /^b:[0-9a-f]{8}-[0-9a-f]{4}$/.test(s)),
+    ])
+  const quietly = <T>(run: () => T): T => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      return run()
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  test("generate from the other options when one can't be generated", () => {
+    const Id = unionWithADeadOption()
+    const ids = quietly(() => fc.sample(valid(Id), { numRuns: 200, seed: 1 }))
+    expect(ids.every((id) => Id.safeParse(id).success)).toBe(true)
+  })
+
+  test('do so inside arrays and objects', () => {
+    const Selection = z.object({ ids: z.array(unionWithADeadOption()).min(1) })
+    const selections = quietly(() => fc.sample(valid(Selection), { numRuns: 200, seed: 1 }))
+    expect(selections.every((s) => Selection.safeParse(s).success)).toBe(true)
+  })
+
+  test('do so for unions of unions', () => {
+    const Nested = z.union([z.union([unionWithADeadOption(), z.int()]), z.boolean()])
+    const values = quietly(() => fc.sample(valid(Nested), { numRuns: 300, seed: 1 }))
+    expect(values.every((v) => Nested.safeParse(v).success)).toBe(true)
+    // A nested union whose every option is dead counts as a dead option of the outer one
+    const Outer = z.union([z.union([z.string().refine(() => false), z.number().refine(() => false)]), z.boolean()])
+    expect(quietly(() => fc.sample(valid(Outer, { maxRejections: 20 }), 50)).every((v) => typeof v === 'boolean')).toBe(
+      true,
+    )
+  })
+
+  test('throw only when no option can be generated', () => {
+    const Impossible = z.union([z.string().refine(() => false), z.number().refine(() => false)])
+    expect(() => quietly(() => fc.sample(valid(Impossible, { maxRejections: 20 }), 5))).toThrow(
+      /none of its options could be generated/,
+    )
+  })
+
+  test('warn once about an option that goes untested', () => {
+    const Id = unionWithADeadOption()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      fc.sample(valid(Id), { numRuns: 100, seed: 1 })
+      fc.sample(valid(Id), { numRuns: 100, seed: 2 })
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/option 2 of 2.*untested/s)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('stay deterministic for a seed, including replays', async () => {
+    const Id = unionWithADeadOption()
+    const sample = () => quietly(() => fc.sample(valid(Id), { numRuns: 100, seed: 5 }))
+    expect(sample()).toEqual(sample())
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    const tooLong = (id: unknown) => {
+      if (String(id).length > 4) throw new Error('too long')
+    }
+    const failure = async (options: { replay?: string }) =>
+      (await check(tooLong, { input: Id, rejects: false, seed: 3, ...options }).then(
+        () => undefined,
+        (e: unknown) => e,
+      )) as CheckFailure
+    const first = await failure({})
+    expect(first).toBeInstanceOf(CheckFailure)
+    expect((await failure({ replay: first.replay })).input).toEqual(first.input)
+  })
 })
 
 describe('extra keys', () => {

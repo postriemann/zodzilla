@@ -20,6 +20,7 @@ import {
 import { bigintBounds, dateBounds, numberBounds } from './numbers.js'
 import type { Options } from './options.js'
 import { text } from './strings.js'
+import { unionOptions } from './union.js'
 import { arbitrary, finiteKeys, trailingOptional } from './valid.js'
 
 export interface InvalidInput {
@@ -240,12 +241,19 @@ function specific(schema: Schema, at: Path, ctx: Context): fc.Arbitrary<Broken>[
       }
       return out
     }
-    case 'union':
+    case 'union': {
+      // Breaking one option might leave another satisfied; the caller's filter drops those. The problem
+      // is reported at the union itself, since Zod can't say which option was meant
+      const choices = def.options.flatMap((option, i) => {
+        const bad = broken(option, at, ctx)
+        const label = `union option ${i + 1} of ${def.options.length}`
+        return bad ? [{ arb: bad.map((b) => here(b.value)), schema: option, label }] : []
+      })
+      if (choices.length) out.push(...(unionOptions(choices, () => formatPath(at)) as fc.Arbitrary<Broken>[]))
+      return out
+    }
     case 'intersection': {
-      // Breaking one side might leave another option satisfied; the caller's filter drops those.
-      // The problem is reported at the union itself, since Zod can't say which option was meant
-      const sides = def.type === 'union' ? def.options : [def.left, def.right]
-      for (const side of sides) {
+      for (const side of [def.left, def.right]) {
         const bad = broken(side, at, ctx)
         if (bad) out.push(bad.map((b) => here(b.value)))
       }

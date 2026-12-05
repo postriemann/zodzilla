@@ -1,6 +1,6 @@
 import { it } from '@fast-check/vitest'
 import fc from 'fast-check'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import * as z from 'zod'
 import { type InvalidInput, invalid, ZodzillaError } from '../src/index.js'
 import { schemas } from './schemas.js'
@@ -23,6 +23,26 @@ describe('invalid', () => {
 
   test('schemas that accept anything have nothing to generate', () => {
     for (const name of acceptsAnything) expect(() => invalid(schemas[name]!)).toThrow(ZodzillaError)
+  })
+})
+
+describe('unions', () => {
+  test("an option that can't be generated doesn't stop invalid values for the schema around it", () => {
+    const Id = z.union([
+      z.string().regex(/^a:[^:]+$/),
+      z
+        .string()
+        .regex(/^b:[^:]+$/)
+        .refine((s) => /^b:[0-9a-f]{8}-[0-9a-f]{4}$/.test(s)),
+    ])
+    const Selection = z.object({ ids: z.array(Id).min(1) })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const samples = fc.sample(invalid(Selection), { numRuns: 200, seed: 1 })
+      expect(samples.every((bad) => !Selection.safeParse(bad.value).success)).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 
