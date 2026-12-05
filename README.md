@@ -224,6 +224,7 @@ Only `method`, `path` and `body` are needed.
 - **Requests are real.** An endpoint that writes to a database writes a row per request, so point checks at a test database.
 - **Some rules random data won't hit.** A `.refine()` that compares two fields, like a password and its confirmation, almost never holds for made-up values. zodzilla tells you which field, and you can show it how to make good ones. See [Custom values](#custom-values).
 - **In a union, one option zodzilla can't generate doesn't stop the rest.** It warns once, naming the option, and generates from the other options, so that one goes untested until you give it an override. It only fails when none of the options can be generated.
+- **Regexes are matched, not guessed.** Strings for a `.regex()` match it, and a case-insensitive one (`i`) gets letters in mixed case. fast-check can't generate from lookaheads, lookbehinds, backreferences, `\b` or the `v` flag, so for those zodzilla stops and says which field and why, and you can give that schema an override.
 - **Lengths reach their limits.** Strings up to 1,000 characters, and arrays and sets up to 100 items, now and then come out at exactly their max length, one under it, or their min, so a limit that spans fields (a full name of at most 70 characters, say) gets tested. Longer limits are left alone, since values that big get slow to build on every run.
 - **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job.
 

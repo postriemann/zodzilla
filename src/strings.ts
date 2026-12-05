@@ -7,9 +7,11 @@ import {
   type Schema,
   BOUNDARY_CHARS,
   checksOf,
+  formatPath,
   reachingLimits,
   unsatisfiable,
   validated,
+  ZodzillaError,
 } from './internal.js'
 
 type FormatDef = core.$ZodCheckStringFormatDef & {
@@ -103,7 +105,7 @@ export function stringArb(schema: Schema, path: Path, ctx: Context): fc.Arbitrar
   if (format) {
     // Formats are always validated: several have rules beyond their pattern (checksums, URL parsing),
     // and length bounds or other formats aren't encoded in it
-    return validated(formatArb(format, maxLength) ?? text(minLength, maxLength), schema, path, ctx)
+    return validated(formatArb(format, maxLength, path) ?? text(minLength, maxLength), schema, path, ctx)
   }
   const arb = shaped(shape, minLength, maxLength, path)
   return exact && !(shape.lower && shape.upper) ? arb : validated(arb, schema, path, ctx)
@@ -135,16 +137,52 @@ function shaped(shape: Shape, minLength: number, maxLength: number | undefined, 
   })
 }
 
-function formatArb(format: FormatDef, maxLength: number | undefined): fc.Arbitrary<string> | undefined {
+function formatArb(format: FormatDef, maxLength: number | undefined, path: Path): fc.Arbitrary<string> | undefined {
   const special = SPECIAL[format.format]?.(format)
   if (special) return special
-  if (!format.pattern) return undefined
+  return format.pattern && fromPattern(format.pattern, maxLength, path)
+}
+
+/**
+ * Strings matching `pattern`, from fast-check's stringMatching, working around the flags it refuses where
+ * that's exact, and saying why otherwise rather than falling back to random text
+ */
+export function fromPattern(pattern: RegExp, maxLength: number | undefined, path: Path): fc.Arbitrary<string> {
+  // Sticky only pins where the match starts, which for a whole string a ^ does too
+  const source = pattern.flags.includes('y') ? `^(?:${pattern.source})` : pattern.source
+  let arb: fc.Arbitrary<string>
   try {
-    return fc.stringMatching(format.pattern, maxLength === undefined ? {} : { maxLength })
-  } catch {
-    // fast-check can't generate from every regex, e.g. ones with lookaheads
-    return undefined
+    arb = fc.stringMatching(
+      new RegExp(source, pattern.flags.replace(/[iy]/g, '')),
+      maxLength === undefined ? {} : { maxLength },
+    )
+  } catch (error) {
+    throw new ZodzillaError(
+      `Can't generate strings for ${formatPath(path)} matching ${pattern}: ${unsupportedBecause(error)}. ` +
+        'Pass an override for that schema in the options: overrides: [zz.override(thatSchema, arbitrary)]',
+    )
   }
+  // Case-insensitive: generate without the flag, then flip the case of some letters, which still matches
+  // and tests that the code handles either case
+  return pattern.flags.includes('i') ? fc.tuple(arb, fc.nat()).map(([s, mask]) => flipCase(s, mask)) : arb
+}
+
+// Only ASCII letters, whose case flips without changing the string's length
+const flipCase = (s: string, mask: number) =>
+  s.replace(/[A-Za-z]/g, (c, i: number) =>
+    (mask >> (i % 30)) & 1 ? (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()) : c,
+  )
+
+/** What fast-check's stringMatching refused, in a few words */
+function unsupportedBecause(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  const flag = /using the flag (\w)/.exec(message)?.[1]
+  if (flag) return `fast-check can't generate from the ${flag} flag`
+  if (/Lookahead/.test(message)) return "fast-check can't generate from lookaheads"
+  if (/Lookbehind/.test(message)) return "fast-check can't generate from lookbehinds"
+  if (/Backreference/.test(message)) return "fast-check can't generate from backreferences"
+  if (/\\[bB]/.test(message)) return "fast-check can't generate from word boundaries (\\b)"
+  return `fast-check can't generate from it (${message})`
 }
 
 // Formats whose patterns fast-check can't generate from, that Zod checks beyond the pattern, or that a

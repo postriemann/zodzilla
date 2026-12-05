@@ -205,6 +205,35 @@ describe('lengths', () => {
   })
 })
 
+describe('regexes', () => {
+  test('case-insensitive ones match, with letters in mixed case', () => {
+    const Code = z.string().regex(/^ab-[0-9]{3}$/i)
+    const codes = fc.sample(valid(Code), { numRuns: 200, seed: 1 })
+    expect(codes.every((code) => Code.safeParse(code).success)).toBe(true)
+    expect(codes.some((code) => /[A-Z]/.test(code))).toBe(true)
+    expect(codes.some((code) => /[a-z]/.test(code))).toBe(true)
+  })
+
+  test('sticky ones match', () => {
+    const Code = z.string().regex(/ab-[0-9]{3}/y)
+    expect(fc.sample(valid(Code), { numRuns: 200, seed: 1 }).every((code) => Code.safeParse(code).success)).toBe(true)
+  })
+
+  test("a construct fast-check can't generate from is reported with the reason, not hidden", () => {
+    const Signup = z.object({ password: z.string().regex(/^(?=.*\d).{8,}$/) })
+    expect(() => valid(Signup)).toThrow(
+      "Can't generate strings for password matching /^(?=.*\\d).{8,}$/: fast-check can't generate from lookaheads. " +
+        'Pass an override',
+    )
+  })
+
+  test("so is a flag it can't generate from", () => {
+    expect(() => valid(z.string().regex(new RegExp(String.raw`^[\p{L}--[a-z]]+$`, 'v')))).toThrow(
+      /fast-check can't generate from the v flag/,
+    )
+  })
+})
+
 describe('extra keys', () => {
   const Obj = z.object({ a: z.string() })
   const hasExtras = (o: object) => Object.keys(o).some((key) => key !== 'a')

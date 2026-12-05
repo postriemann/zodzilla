@@ -24,7 +24,7 @@ import {
 } from './internal.js'
 import { bigintArb, dateArb, numberArb } from './numbers.js'
 import type { Options } from './options.js'
-import { stringArb } from './strings.js'
+import { fromPattern, stringArb } from './strings.js'
 import { unionOptions } from './union.js'
 
 /** Values the schema accepts, shaped like what you'd pass to schema.parse() */
@@ -210,11 +210,7 @@ function stringboolArb(truthy: string[], falsy: string[], anyCase: boolean) {
 }
 
 function templateArb(schema: core.$ZodTemplateLiteral, path: Path, ctx: Context) {
-  try {
-    return validated(fc.stringMatching(schema._zod.pattern), schema, path, ctx)
-  } catch {
-    throw unsupported(schema, path)
-  }
+  return validated(fromPattern(schema._zod.pattern, undefined, path), schema, path, ctx)
 }
 
 function tupleArb(def: core.$ZodTupleDef, path: Path, ctx: Context) {
