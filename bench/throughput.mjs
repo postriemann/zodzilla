@@ -1,5 +1,6 @@
-// Values generated per second, and check() runs per second. `pnpm bench` builds first and measures the
-// compiled output, which is what users run. Seeded, so every run generates the same values.
+// Values generated per second, check() runs per second, and how fast Zod parses the same values, for
+// comparison. `pnpm bench` builds first and measures the compiled output, which is what users run.
+// Seeded, so every run generates the same values.
 import fc from 'fast-check'
 import * as z from 'zod'
 import { check, invalid, valid } from '../dist/index.js'
@@ -36,15 +37,40 @@ async function checking(fn, schema) {
   return RUNS / ((performance.now() - start) / 1000)
 }
 
-const rows = []
-for (const [name, schema] of Object.entries({ User, Order, Event, Tree })) {
-  rows.push([`valid(${name})`, generation(valid(schema))])
-  rows.push([`invalid(${name})`, generation(invalid(schema))])
+// Zod checking values zodzilla made, already in memory, so only Zod is timed
+function parsing(schema, values) {
+  const parses = RUNS * 10
+  for (let i = 0; i < parses / 10; i++) schema.safeParse(values[i % values.length])
+  const start = performance.now()
+  for (let i = 0; i < parses; i++) schema.safeParse(values[i % values.length])
+  return parses / ((performance.now() - start) / 1000)
 }
-const subtotal = (order) => order.items.reduce((sum, item) => sum + item.price * item.qty, 0)
-rows.push(['check(Order.parse + subtotal)', await checking((raw) => subtotal(Order.parse(raw)), Order)])
 
-const width = Math.max(...rows.map(([name]) => name.length))
-for (const [name, perSecond] of rows) {
-  console.log(`${name.padEnd(width)}  ${Math.round(perSecond).toLocaleString('en').padStart(10)} /s`)
+const schemas = { User, Order, Event, Tree }
+const subtotal = (order) => order.items.reduce((sum, item) => sum + item.price * item.qty, 0)
+
+const sections = {
+  'Generating values': Object.entries(schemas).flatMap(([name, schema]) => [
+    [`valid(${name})`, generation(valid(schema))],
+    [`invalid(${name})`, generation(invalid(schema))],
+  ]),
+  'Checking a function': [
+    ['check(Order.parse + subtotal)', await checking((raw) => subtotal(Order.parse(raw)), Order)],
+  ],
+  'Zod parsing the same values': Object.entries(schemas).flatMap(([name, schema]) => {
+    const good = fc.sample(valid(schema), { numRuns: 10_000, seed: SEED })
+    const bad = fc.sample(invalid(schema), { numRuns: 10_000, seed: SEED }).map((b) => b.value)
+    return [
+      [`${name}.safeParse(valid)`, parsing(schema, good)],
+      [`${name}.safeParse(invalid)`, parsing(schema, bad)],
+    ]
+  }),
+}
+
+const width = Math.max(...Object.values(sections).flatMap((rows) => rows.map(([name]) => name.length)))
+for (const [title, rows] of Object.entries(sections)) {
+  console.log(`\n${title}`)
+  for (const [name, perSecond] of rows) {
+    console.log(`  ${name.padEnd(width)}  ${Math.round(perSecond).toLocaleString('en').padStart(10)} /s`)
+  }
 }

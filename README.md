@@ -298,5 +298,5 @@ nix develop      # or direnv allow
 pnpm install
 pnpm test
 pnpm typecheck
-pnpm bench       # values generated and checks run per second
+pnpm bench       # values generated, checks run and Zod parses per second
 ```
