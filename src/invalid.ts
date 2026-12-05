@@ -67,6 +67,9 @@ export function describeInvalid(schema: Schema, value: unknown, path: PropertyKe
 // One value of each kind. A schema that accepts all of them is treated as accepting anything
 const probes: unknown[] = [undefined, null, true, 0, Number.NaN, '', 'x', 0n, [], {}, new Date(0), Symbol('probe')]
 
+/** Whether a schema accepts one value of every kind, which zodzilla takes to mean it accepts anything */
+export const acceptsAnything = (schema: Schema) => probes.every((probe) => accepts(schema, probe))
+
 // Values of every type, for "wrong type" inputs. Whatever the schema accepts is filtered out
 const anyType = fc.oneof(
   fc.constant(undefined),

@@ -1,5 +1,5 @@
 import fastCheck from 'fast-check'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as z from 'zod'
 import { check, CheckFailure, fc, invalid, parsed, valid, zz } from '../src/index.js'
 
@@ -289,4 +289,21 @@ test('a name option names the code in reports, for a wrapper around it', async (
   const error = await failure(check((raw) => convert(raw, ['a']), { input: Order, name: 'convert' }))
   expect(error.message).toMatch(/^convert threw on valid input/)
   expect(error.message).toMatch(/Thrown by convert: TypeError/)
+})
+
+describe('an input schema that accepts any value', () => {
+  // .catch() turns every failure into a value, so nothing is invalid and every input is "valid"
+  const Loose = z
+    .array(z.unknown())
+    .catch([])
+    .transform((items) => items.length)
+
+  test('gets a warning, and the invalid pass is skipped', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    await check((raw) => Loose.parse(raw), { input: Loose, name: 'countItems' })
+    await check((raw) => Loose.parse(raw), { input: Loose, name: 'countItems' })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(/countItems accepts any value.*point zodzilla at/s)
+  })
 })

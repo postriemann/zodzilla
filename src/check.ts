@@ -1,8 +1,8 @@
 import fc from 'fast-check'
 import type * as core from 'zod/v4/core'
 import { $ZodError, safeParse } from 'zod/v4/core'
-import { type Schema, accepts, issueList } from './internal.js'
-import { type InvalidInput, describeInvalid, invalid } from './invalid.js'
+import { type Schema, accepts, issueList, warnOnce } from './internal.js'
+import { type InvalidInput, acceptsAnything, describeInvalid, invalid } from './invalid.js'
 import type { Options } from './options.js'
 import { type Note, type Settings, frames, parseReplay, runPass, Verdict } from './runner.js'
 import { parsed, valid } from './valid.js'
@@ -72,6 +72,16 @@ export async function check(
   }
   const { subject } = settings
   const schema = options.input
+  // A .catch() or z.unknown() makes every value valid, so there's no bad input, and good input is anything
+  const anything = acceptsAnything(schema)
+  if (anything) {
+    warnOnce(
+      schema,
+      `The input schema for ${subject} accepts any value (through a .catch() or z.unknown(), say), so zodzilla ` +
+        "can't tell good input from bad: it skips the bad-input pass, and good inputs may look nothing like " +
+        'real ones. If the schema wraps a stricter one, point zodzilla at that instead.',
+    )
+  }
   const raw = options.given !== 'parsed'
   const examples = options.examples ?? []
   const shown = (value: unknown) => ({
@@ -106,7 +116,7 @@ export async function check(
     settings,
   )
 
-  const rejects = options.given === 'parsed' ? false : (options.rejects ?? 'zod-error')
+  const rejects = options.given === 'parsed' || anything ? false : (options.rejects ?? 'zod-error')
   if (rejects === false) return
   const rejected = typeof rejects === 'function' ? rejects : REJECTIONS[rejects]
   await runPass(

@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { safeParse } from 'zod/v4/core'
-import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
-import { invalid } from './invalid.js'
+import { type Schema, accepts, budgetedFilter, issueList, warnOnce, ZodzillaError } from './internal.js'
+import { acceptsAnything, invalid } from './invalid.js'
 import type { Options } from './options.js'
 import { type Note, type Presentation, type Settings, frames, parseReplay, runPass, Verdict } from './runner.js'
 import { valid } from './valid.js'
@@ -65,6 +65,14 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
     seed: options.seed,
   }
   const { subject } = settings
+  if (acceptsAnything(schema)) {
+    warnOnce(
+      schema,
+      `The body schema for ${subject} accepts any value (through a .catch() or z.unknown(), say), so the only ` +
+        'bad bodies zodzilla can send are broken JSON, and good ones may look nothing like real ones. If the ' +
+        'schema wraps a stricter one, point zodzilla at that instead.',
+    )
+  }
   const allowStatus = options.allowStatus ?? []
   const rejectStatus = options.rejectStatus ?? [400, 422]
   const budget = options.maxRejections ?? 1000
