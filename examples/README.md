@@ -23,4 +23,4 @@ That builds zodzilla, then typechecks and tests every example. To run just one, 
 
 The buggy checks use `test.fails`, because zodzilla finding the bug is what they show. Change `test.fails` to `test` to see the report.
 
-Each example is a package of its own, with zodzilla as a `workspace:*` dependency. zodzilla isn't on npm yet, so for now they run from inside this repo.
+Each example is a package of its own, with zodzilla as a `workspace:*` dependency so it runs against the code in this repo. To use one outside the repo, copy its folder and change that dependency to the version on npm, like `"zodzilla": "^0.1.0"`.
