@@ -212,7 +212,7 @@ function stringboolArb(truthy: string[], falsy: string[], anyCase: boolean) {
 }
 
 function templateArb(schema: core.$ZodTemplateLiteral, path: Path, ctx: Context) {
-  return validated(fromPattern(schema._zod.pattern, undefined, path), schema, path, ctx)
+  return validated(fromPattern(schema._zod.pattern, undefined, schema, path, ctx), schema, path, ctx)
 }
 
 function tupleArb(def: core.$ZodTupleDef, path: Path, ctx: Context) {

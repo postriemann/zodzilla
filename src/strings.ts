@@ -5,13 +5,14 @@ import {
   type Context,
   type Path,
   type Schema,
+  accepts,
   BOUNDARY_CHARS,
+  budgetedFilter,
   checksOf,
   formatPath,
   reachingLimits,
   unsatisfiable,
   validated,
-  ZodzillaError,
 } from './internal.js'
 
 type FormatDef = core.$ZodCheckStringFormatDef & {
@@ -105,7 +106,7 @@ export function stringArb(schema: Schema, path: Path, ctx: Context): fc.Arbitrar
   if (format) {
     // Formats are always validated: several have rules beyond their pattern (checksums, URL parsing),
     // and length bounds or other formats aren't encoded in it
-    return validated(formatArb(format, maxLength, path) ?? text(minLength, maxLength), schema, path, ctx)
+    return validated(formatArb(format, maxLength, schema, path, ctx) ?? text(minLength, maxLength), schema, path, ctx)
   }
   const arb = shaped(shape, minLength, maxLength, path)
   return exact && !(shape.lower && shape.upper) ? arb : validated(arb, schema, path, ctx)
@@ -137,17 +138,30 @@ function shaped(shape: Shape, minLength: number, maxLength: number | undefined, 
   })
 }
 
-function formatArb(format: FormatDef, maxLength: number | undefined, path: Path): fc.Arbitrary<string> | undefined {
+function formatArb(
+  format: FormatDef,
+  maxLength: number | undefined,
+  schema: Schema,
+  path: Path,
+  ctx: Context,
+): fc.Arbitrary<string> | undefined {
   const special = SPECIAL[format.format]?.(format)
   if (special) return special
-  return format.pattern && fromPattern(format.pattern, maxLength, path)
+  return format.pattern && fromPattern(format.pattern, maxLength, schema, path, ctx)
 }
 
 /**
  * Strings matching `pattern`, from fast-check's stringMatching, working around the flags it refuses where
- * that's exact, and saying why otherwise rather than falling back to random text
+ * that's exact. When fast-check can't generate from the pattern at all, falls back to random text kept only
+ * when `schema` accepts it, and says why fast-check couldn't help only if that runs out
  */
-export function fromPattern(pattern: RegExp, maxLength: number | undefined, path: Path): fc.Arbitrary<string> {
+export function fromPattern(
+  pattern: RegExp,
+  maxLength: number | undefined,
+  schema: Schema,
+  path: Path,
+  ctx: Context,
+): fc.Arbitrary<string> {
   // Sticky only pins where the match starts, which for a whole string a ^ does too
   const source = pattern.flags.includes('y') ? `^(?:${pattern.source})` : pattern.source
   let arb: fc.Arbitrary<string>
@@ -157,9 +171,15 @@ export function fromPattern(pattern: RegExp, maxLength: number | undefined, path
       maxLength === undefined ? {} : { maxLength },
     )
   } catch (error) {
-    throw new ZodzillaError(
-      `Can't generate strings for ${formatPath(path)} matching ${pattern}: ${unsupportedBecause(error)}. ` +
-        'Pass an override for that schema in the options: overrides: [zz.override(thatSchema, arbitrary)]',
+    const reason = unsupportedBecause(error)
+    return budgetedFilter(
+      text(0, maxLength),
+      (value) => accepts(schema, value),
+      ctx.maxRejections,
+      () =>
+        `Can't generate strings for ${formatPath(path)} matching ${pattern}: ${reason}, and ${ctx.maxRejections} ` +
+        "random strings in a row didn't match it either. Pass an override for that schema in the options: " +
+        'overrides: [zz.override(thatSchema, arbitrary)]',
     )
   }
   // Case-insensitive: generate without the flag, then flip the case of some letters, which still matches

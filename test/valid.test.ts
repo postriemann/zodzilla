@@ -241,17 +241,25 @@ describe('regexes', () => {
     expect(fc.sample(valid(Code), { numRuns: 200, seed: 1 }).every((code) => Code.safeParse(code).success)).toBe(true)
   })
 
-  test("a construct fast-check can't generate from is reported with the reason, not hidden", () => {
-    const Signup = z.object({ password: z.string().regex(/^(?=.*\d).{8,}$/) })
-    expect(() => valid(Signup)).toThrow(
-      "Can't generate strings for password matching /^(?=.*\\d).{8,}$/: fast-check can't generate from lookaheads. " +
-        'Pass an override',
+  test("a loose pattern fast-check can't generate from still works, from random text", () => {
+    const Code = z.string().regex(/^(?=.*\d).{3,}$/)
+    const codes = fc.sample(valid(Code), { numRuns: 200, seed: 1 })
+    expect(codes).toHaveLength(200)
+    expect(codes.every((code) => Code.safeParse(code).success)).toBe(true)
+  })
+
+  test("a strict one gives the reason fast-check couldn't help, once random text runs out", () => {
+    const Signup = z.object({ password: z.string().regex(/^(?=.*[A-Z]{4})[A-Za-z]{30}$/) })
+    expect(() => fc.sample(valid(Signup, { maxRejections: 50 }), 1)).toThrow(
+      "Can't generate strings for password matching /^(?=.*[A-Z]{4})[A-Za-z]{30}$/: fast-check can't generate " +
+        "from lookaheads, and 50 random strings in a row didn't match it either. Pass an override",
     )
   })
 
-  test("so is a flag it can't generate from", () => {
-    expect(() => valid(z.string().regex(new RegExp(String.raw`^[\p{L}--[a-z]]+$`, 'v')))).toThrow(
-      /fast-check can't generate from the v flag/,
+  test("so does one with a flag fast-check can't generate from", () => {
+    const Letters = z.string().regex(new RegExp(String.raw`^[\p{L}--[a-z]]{30}$`, 'v'))
+    expect(() => fc.sample(valid(Letters, { maxRejections: 50 }), 1)).toThrow(
+      /fast-check can't generate from the v flag, and 50 random strings/,
     )
   })
 })
