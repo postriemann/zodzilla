@@ -1,4 +1,4 @@
-# zodzilla
+![zodzilla: API fuzz testing with Zod](.github/banner.jpg)
 
 Finds the requests that break your API. Give it an endpoint and the Zod schema for its body, and it sends a few hundred made-up requests: good ones your endpoint should handle, and bad ones it should turn away. When one breaks it, you get the simplest request that does, and the line of your code that crashed.
 
