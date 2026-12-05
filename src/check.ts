@@ -14,6 +14,8 @@ type ErrorClass = abstract new (...args: never[]) => unknown
 interface SharedOptions<S extends Schema> extends Options {
   /** Schema for the argument fn takes */
   input: S
+  /** What reports call fn. Defaults to its name: set this when fn wraps the function you're testing */
+  name?: string
   /** If given, whatever fn returns for valid input must match it */
   output?: Schema
   /**
@@ -62,7 +64,7 @@ export async function check(
   options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
 ): Promise<void> {
   const settings: Settings = {
-    subject: nameOf(fn),
+    subject: options.name ?? nameOf(fn),
     callSite: frames(new Error()),
     replay: parseReplay(options.replay),
     numRuns: options.numRuns,

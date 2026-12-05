@@ -283,3 +283,10 @@ test('reports call an anonymous function "fn"', async () => {
   expect(error.message).toMatch(/^fn threw on valid input/)
   expect(error.message).toMatch(/Thrown by fn: TypeError/)
 })
+
+test('a name option names the code in reports, for a wrapper around it', async () => {
+  const convert = (raw: unknown, names: string[]) => `${names[0]}: ${Order.parse(raw).coupon!.length}`
+  const error = await failure(check((raw) => convert(raw, ['a']), { input: Order, name: 'convert' }))
+  expect(error.message).toMatch(/^convert threw on valid input/)
+  expect(error.message).toMatch(/Thrown by convert: TypeError/)
+})
