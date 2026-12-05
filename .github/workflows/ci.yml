@@ -44,5 +44,9 @@ jobs:
       - name: Build
         run: nix develop --command pnpm build
 
+      # Small apps in each supported framework, typechecked and tested against the built package
+      - name: Examples
+        run: nix develop --command pnpm examples
+
       - name: Benchmark
         run: nix develop --command pnpm --silent bench

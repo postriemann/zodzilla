@@ -14,6 +14,7 @@
   },
   "scripts": {
     "bench": "tsc -p tsconfig.build.json && node bench/throughput.mjs",
+    "examples": "tsc -p tsconfig.build.json && pnpm -r run typecheck && pnpm -r run test",
     "build": "tsc -p tsconfig.build.json",
     "format": "oxfmt && nixfmt flake.nix",
     "format:check": "oxfmt --check && nixfmt --check flake.nix",

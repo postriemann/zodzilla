@@ -144,6 +144,8 @@ CheckFailure: POST /signup returned 500 for an invalid body, instead of rejectin
 
 Next.js handlers that use `cookies()` or `headers()` from `next/headers` need Next's request context, so they won't run here.
 
+There's a small working app for each, with tests, in [examples](examples).
+
 ## tRPC
 
 The simplest way is to check a procedure through a caller. It needs no server, and covers queries as well as mutations:

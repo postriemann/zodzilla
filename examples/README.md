@@ -1,0 +1,26 @@
+# Examples
+
+Small apps in different frameworks, each with tests that use zodzilla. Every example has an endpoint that passes its check, and one with a bug on purpose that zodzilla finds.
+
+| Example                | What it shows                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [hono](hono)           | `zz.checkRoute` on a Hono app that validates with `zValidator`. The buggy endpoint reads its body without checking it                                            |
+| [elysia](elysia)       | `zz.checkRoute` on an Elysia app that validates with Zod. The buggy endpoint crashes on a coupon code nobody's set up                                            |
+| [nextjs](nextjs)       | `zz.checkRoute` on App Router route handlers, called directly without starting Next. The buggy handler crashes on a body that isn't JSON                         |
+| [trpc](trpc)           | `zz.check` on procedures through a caller, and `zz.checkRoute` over HTTP through the fetch adapter. The buggy procedure crashes on a coupon code nobody's set up |
+| [functions](functions) | `zz.check` on plain functions: errors that are part of how they work, a pinned example, parsed input and an output schema. The buggy function divides by zero    |
+
+## Running them
+
+From the root of the repo:
+
+```sh
+pnpm install
+pnpm examples
+```
+
+That builds zodzilla, then typechecks and tests every example. To run just one, run `pnpm build` at the root, then `pnpm test` in the example's folder.
+
+The buggy checks use `test.fails`, because zodzilla finding the bug is what they show. Change `test.fails` to `test` to see the report.
+
+Each example is a package of its own, with zodzilla as a `workspace:*` dependency. zodzilla isn't on npm yet, so for now they run from inside this repo.
