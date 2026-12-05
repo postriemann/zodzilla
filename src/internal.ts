@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import type * as core from 'zod/v4/core'
 import { safeParse } from 'zod/v4/core'
-import type { Options } from './options.js'
+import type { Matcher, Options } from './options.js'
 
 export type Schema = core.$ZodType
 
@@ -218,6 +218,7 @@ export const validated = <T>(arb: fc.Arbitrary<T>, schema: Schema, path: Path, c
 
 export interface Context {
   overrides: ReadonlyMap<Schema, fc.Arbitrary<unknown>>
+  matchers: readonly (readonly [Matcher, fc.Arbitrary<unknown>])[]
   extraKeys: boolean
   maxRejections: number
   maxDepth: number
@@ -233,7 +234,7 @@ export interface Context {
 export function withContext<T>(options: Options, build: (ctx: Context) => fc.Arbitrary<T>): fc.Arbitrary<T> {
   const members = fc.letrec<Record<string, unknown>>((tie) => {
     const ctx: Context = {
-      overrides: new Map(options.overrides),
+      ...splitOverrides(options),
       extraKeys: options.extraKeys ?? true,
       maxRejections: options.maxRejections ?? 1000,
       maxDepth: options.maxDepth ?? 5,
@@ -247,6 +248,29 @@ export function withContext<T>(options: Options, build: (ctx: Context) => fc.Arb
     return ctx.members
   })
   return members.root as fc.Arbitrary<T>
+}
+
+/** Overrides keyed by schema instance go in a map; ones with a predicate are tried in order */
+function splitOverrides(options: Options): Pick<Context, 'overrides' | 'matchers'> {
+  const overrides = new Map<Schema, fc.Arbitrary<unknown>>()
+  const matchers: [Matcher, fc.Arbitrary<unknown>][] = []
+  for (const [target, arb] of options.overrides ?? []) {
+    if (typeof target === 'function') matchers.push([target, arb])
+    else overrides.set(target, arb)
+  }
+  return { overrides, matchers }
+}
+
+/** The override for a schema, if any: by instance first, then the first predicate that matches */
+export function overrideFor(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> | undefined {
+  const exact = ctx.overrides.get(schema)
+  if (exact || !ctx.matchers.length) return exact
+  // Predicates see the path as messages show it, without union options: 'ids[]', 'user.email', '' at the root
+  const at = formatPath(
+    path.filter((key) => !(key instanceof UnionOption)),
+    '',
+  )
+  return ctx.matchers.find(([match]) => match(schema, at))?.[1]
 }
 
 /** Builds a z.lazy() schema once per kind, handing out a letrec reference on every later visit */

@@ -278,6 +278,56 @@ describe('overrides', () => {
   it.prop([valid(Signup, { overrides: [override(Signup, matching)] })])('cover cross-field refinements', (signup) => {
     expect(Signup.safeParse(signup).success).toBe(true)
   })
+
+  // Stands in for a library that builds its schemas inside a function and doesn't export the pieces
+  const libraryId = () =>
+    z
+      .string()
+      .regex(/^b:[^:]+$/)
+      .refine((s) => /^b:[0-9a-f]{8}$/.test(s))
+      .describe('b-id')
+  const Doc = z.object({ owner: libraryId(), ids: z.array(z.union([z.int(), libraryId()])) })
+  const ids = (doc: z.output<typeof Doc>) => [doc.owner, ...doc.ids.filter((id) => typeof id === 'string')]
+
+  test("can match by path, for schemas the caller can't import", () => {
+    const docs = fc.sample(
+      valid(Doc, { overrides: [override((_, path) => path === 'owner', fc.constant('b:0000abcd'))] }),
+      {
+        numRuns: 100,
+        seed: 1,
+      },
+    )
+    expect(docs.every((doc) => doc.owner === 'b:0000abcd')).toBe(true)
+  })
+
+  test('can match by description', () => {
+    const bIds = fc.stringMatching(/^b:[0-9a-f]{8}$/)
+    const docs = fc.sample(valid(Doc, { overrides: [override((schema) => schema.description === 'b-id', bIds)] }), {
+      numRuns: 100,
+      seed: 1,
+    })
+    expect(docs.every((doc) => ids(doc).every((id) => /^b:[0-9a-f]{8}$/.test(id)))).toBe(true)
+    expect(docs.every((doc) => Doc.safeParse(doc).success)).toBe(true)
+  })
+
+  test('can match by regex source', () => {
+    const matchesB = (schema: { _zod: { def: { checks?: { _zod: { def: unknown } }[] } } }) =>
+      (schema._zod.def.checks ?? []).some(
+        (check) => (check._zod.def as { pattern?: RegExp }).pattern?.source === '^b:[^:]+$',
+      )
+    const docs = fc.sample(valid(Doc, { overrides: [override(matchesB, fc.constant('b:12345678'))] }), {
+      numRuns: 100,
+      seed: 1,
+    })
+    expect(docs.every((doc) => ids(doc).every((id) => id === 'b:12345678'))).toBe(true)
+  })
+
+  test('the instance form still checks the arbitrary fits the schema', () => {
+    // Never called: this only checks the types
+    // @ts-expect-error an arbitrary of numbers doesn't fit a string schema
+    const typesOnly = () => override(z.string(), fc.integer())
+    expect(typesOnly).toBeTypeOf('function')
+  })
 })
 
 describe('errors', () => {

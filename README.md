@@ -268,6 +268,17 @@ zz.checkRoute(app.fetch, {
 
 The override is keyed by the schema object itself, so it applies wherever that schema is used.
 
+When you can't import the schema, because it's built inside a library's union say, pass a function instead. zodzilla calls it with each schema and its path, and uses the arbitrary wherever it returns true. Match on the path, a `.describe()` or `.meta()` description, or anything else about the schema:
+
+```ts
+overrides: [
+  zz.override((schema, path) => path === 'owner.id', fc.uuid()),
+  zz.override((schema) => schema.description === 'resource id', resourceIds),
+]
+```
+
+Paths read the way they do in zodzilla's messages: `user.email`, `ids[]` for any item in `ids`, and `''` for the whole input. Overrides for an exact schema win, then functions in the order given.
+
 ## Seeing what it sends
 
 ```ts
@@ -308,7 +319,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.valid(schema)`                | Generates values the schema accepts                                                       |
 | `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                            |
 | `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says |
-| `zz.override(schema, arbitrary)`  | An entry for `overrides`                                                                  |
+| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`     |
 | `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                            |
 | `fc`                              | fast-check                                                                                |
 

@@ -12,6 +12,7 @@ import {
   depthOptions,
   formatPath,
   optionLabel,
+  overrideFor,
   reachingLimits,
   recurse,
   sizeBounds,
@@ -41,7 +42,7 @@ export function parsed<S extends Schema>(schema: S, options: Options = {}): fc.A
 const READS_CHECKS = new Set(['string', 'number', 'bigint', 'date', 'array', 'set', 'map', 'file'])
 
 export function arbitrary(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> {
-  const override = ctx.overrides.get(schema)
+  const override = overrideFor(schema, path, ctx)
   if (override) return override
   const arb = build(schema, path, ctx)
   return READS_CHECKS.has(defOf(schema).type) || checksOf(schema).length === 0 ? arb : validated(arb, schema, path, ctx)
