@@ -11,13 +11,11 @@ import {
   defOf,
   depthOptions,
   formatPath,
-  optionLabel,
   overrideFor,
   reachingLimits,
   recurse,
   sizeBounds,
   sometimes,
-  UnionOption,
   unsupported,
   validated,
   withContext,
@@ -26,7 +24,7 @@ import {
 import { bigintArb, dateArb, numberArb } from './numbers.js'
 import type { Options } from './options.js'
 import { fromPattern, stringArb } from './strings.js'
-import { unionOptions } from './union.js'
+import { buildChoices, noOptions, unionOptions } from './union.js'
 
 /** Values the schema accepts, shaped like what you'd pass to schema.parse() */
 export function valid<S extends Schema>(schema: S, options: Options = {}): fc.Arbitrary<core.input<S>> {
@@ -139,12 +137,15 @@ function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> 
     case 'record':
       return recordArb(schema, def, path, ctx)
     case 'union': {
-      const choices = def.options.flatMap((option, i) => {
-        if (defOf(option).type === 'never') return []
-        const step = new UnionOption(i + 1, def.options.length, option)
-        return [{ arb: arbitrary(option, [...path, step], ctx), schema: option, label: optionLabel(step) }]
-      })
-      if (!choices.length) throw new ZodzillaError(`${formatPath(path)} is a union with no possible options`)
+      const { choices, labels } = buildChoices(def.options, (option, step) =>
+        defOf(option).type === 'never' ? undefined : arbitrary(option, [...path, step], ctx),
+      )
+      if (!choices.length) {
+        if (def.options.every((option) => defOf(option).type === 'never')) {
+          throw new ZodzillaError(`${formatPath(path)} is a union with no possible options`)
+        }
+        throw noOptions(formatPath(path), labels)
+      }
       const arb = fc.oneof(depthOptions(ctx), ...unionOptions(choices, () => formatPath(path)))
       // z.xor() needs exactly one option to match, which picking a single option doesn't guarantee
       const exclusive = def.inclusive === false && !('discriminator' in def)

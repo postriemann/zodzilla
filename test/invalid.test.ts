@@ -27,6 +27,17 @@ describe('invalid', () => {
 })
 
 describe('unions', () => {
+  test("an option that fails to build doesn't stop invalid values for the union", () => {
+    const Doc = z.union([z.string(), z.object({ id: z.custom((v) => typeof v === 'string') })])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const samples = fc.sample(invalid(Doc), { numRuns: 100, seed: 1 })
+      expect(samples.every((bad) => !Doc.safeParse(bad.value).success)).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   test("an option that can't be generated doesn't stop invalid values for the schema around it", () => {
     const Id = z.union([
       z.string().regex(/^a:[^:]+$/),

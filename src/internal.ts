@@ -29,10 +29,13 @@ export const checksOf = (schema: Schema) =>
 
 export const accepts = (schema: Schema, value: unknown) => safeParse(schema, value).success
 
-/** A path for messages, like `ids[] (union option 2 of 3: string matching /^b:/)` */
-export function formatPath(path: Path, root = '(root)'): string {
+/**
+ * A path for messages, like `ids[] (union option 2 of 3: string matching /^b:/)`. `what` goes first in the
+ * brackets, for a note on the schema itself, like its type
+ */
+export function formatPath(path: Path, root = '(root)', what?: string): string {
   let out = ''
-  const options: string[] = []
+  const options: string[] = what ? [what] : []
   path.forEach((key, i) => {
     if (key instanceof UnionOption) options.push(`${i === path.length - 1 ? '' : 'in '}${optionLabel(key)}`)
     else if (key === '[]') out += '[]'
@@ -133,7 +136,7 @@ export const unsatisfiable = (path: Path, reason: string) =>
 export const unsupported = (schema: Schema, path: Path) =>
   new ZodzillaError(
     // A union option's place in the path already describes it
-    `Can't generate values for ${path.at(-1) instanceof UnionOption ? formatPath(path) : `${formatPath(path)} (${describeSchema(schema)})`}. ` +
+    `Can't generate values for ${formatPath(path, undefined, path.at(-1) instanceof UnionOption ? undefined : describeSchema(schema))}. ` +
       'Pass an override for that schema in the options: overrides: [zz.override(thatSchema, arbitrary)]',
   )
 

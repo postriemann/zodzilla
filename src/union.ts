@@ -1,5 +1,5 @@
 import fc from 'fast-check'
-import { type Schema, warnOnce, ZodzillaError } from './internal.js'
+import { type Schema, optionLabel, UnionOption, warnOnce, ZodzillaError } from './internal.js'
 
 export interface Choice {
   arb: fc.Arbitrary<unknown>
@@ -13,13 +13,50 @@ export interface Choice {
 const PROBE_SEED = 0x20d
 
 /**
+ * Builds each option of a union with `build`, leaving out (with a warning, since it goes untested) any
+ * option that can't be built at all, like a z.custom() with no override. `build` returns undefined for an
+ * option that has nothing to offer, like z.never()
+ */
+export function buildChoices(
+  options: readonly Schema[],
+  build: (option: Schema, step: UnionOption) => fc.Arbitrary<unknown> | undefined,
+): { choices: Choice[]; labels: string[] } {
+  const choices: Choice[] = []
+  const labels: string[] = []
+  options.forEach((option, i) => {
+    const step = new UnionOption(i + 1, options.length, option)
+    labels.push(optionLabel(step))
+    try {
+      const arb = build(option, step)
+      if (arb) choices.push({ arb, schema: option, label: optionLabel(step) })
+    } catch (error) {
+      if (!(error instanceof ZodzillaError)) throw error
+      warnUntested(option, error)
+    }
+  })
+  return { choices, labels }
+}
+
+export const noOptions = (where: string, labels: string[]) =>
+  new ZodzillaError(
+    `Couldn't generate a value for ${where}: none of its options could be generated (${labels.join('; ')}). ` +
+      'Pass an override for one of them in the options: overrides: [zz.override(thatSchema, arbitrary)]',
+  )
+
+const warnUntested = (option: Schema, error: Error) =>
+  warnOnce(
+    option,
+    `${error.message.replace(/\.?$/, '.')} Meanwhile zodzilla generates the union's other options, so this one goes untested.`,
+  )
+
+/**
  * A union's options, each standing in for another option when it can't be generated itself, so one
  * option that a strict refinement makes impossible doesn't stop the whole union. It warns once about
  * an option it gives up on, since that option goes untested, and throws only when none can be generated.
  */
 export function unionOptions(choices: Choice[], where: () => string): fc.Arbitrary<unknown>[] {
   const union = new Union(choices, where)
-  return choices.map((_, index) => new UnionOption(union, index))
+  return choices.map((_, index) => new OptionArbitrary(union, index))
 }
 
 /** The context a generated value carries, so shrinking goes back to the option that made it */
@@ -53,10 +90,7 @@ class Union {
     } catch (error) {
       if (!(error instanceof ZodzillaError)) throw error
       this.usable[index] = false
-      warnOnce(
-        choice.schema,
-        `${error.message.replace(/\.?$/, '.')} Meanwhile zodzilla generates the union's other options, so this one goes untested.`,
-      )
+      warnUntested(choice.schema, error)
     } finally {
       this.probing.delete(index)
     }
@@ -79,10 +113,9 @@ class Union {
       }
       const left = this.choices.map((_, i) => i).filter((i) => !tried.has(i) && this.usableAt(i))
       if (!left.length) {
-        throw new ZodzillaError(
-          `Couldn't generate a value for ${this.where()}: none of its options could be generated ` +
-            `(${this.choices.map((choice) => choice.label).join('; ')}). Pass an override for one of them in ` +
-            'the options: overrides: [zz.override(thatSchema, arbitrary)]',
+        throw noOptions(
+          this.where(),
+          this.choices.map((choice) => choice.label),
         )
       }
       index = left[mrng.nextInt(0, left.length - 1)]!
@@ -90,7 +123,7 @@ class Union {
   }
 }
 
-class UnionOption extends fc.Arbitrary<unknown> {
+class OptionArbitrary extends fc.Arbitrary<unknown> {
   constructor(
     private readonly union: Union,
     private readonly index: number,

@@ -72,6 +72,21 @@ describe('unions', () => {
     )
   })
 
+  test('skip an option that fails to build, like a z.custom() with no override', () => {
+    const Id = z.union([z.string().regex(/^a:/), z.custom((v) => typeof v === 'string')])
+    const ids = quietly(() => fc.sample(valid(Id), { numRuns: 50, seed: 1 }))
+    expect(ids.every((id) => typeof id === 'string' && id.startsWith('a:'))).toBe(true)
+  })
+
+  test('throw only when no option can be built or generated', () => {
+    const Unbuildable = z.object({
+      id: z.union([z.custom((v) => typeof v === 'string'), z.instanceof(Date).refine(() => false)]),
+    })
+    expect(() => quietly(() => valid(Unbuildable))).toThrow(
+      /id: none of its options could be generated \(union option 1 of 2: custom; union option 2 of 2: custom with a \.refine\(\)\)/,
+    )
+  })
+
   test('throw only when no option can be generated', () => {
     const Impossible = z.union([z.string().refine(() => false), z.number().refine(() => false)])
     expect(() => quietly(() => fc.sample(valid(Impossible, { maxRejections: 20 }), 5))).toThrow(
@@ -143,7 +158,14 @@ describe('messages about union options', () => {
 
   test('name the option for a z.custom() nested in a union', () => {
     const Doc = z.object({ id: z.union([z.string(), z.custom<string>((v) => typeof v === 'string')]) })
-    expect(() => valid(Doc)).toThrow(/Can't generate values for id \(union option 2 of 2: custom\)/)
+    const [warning] = warnings(() => fc.sample(valid(Doc), { numRuns: 20, seed: 1 }))
+    expect(warning).toMatch(/Can't generate values for id \(union option 2 of 2: custom\)/)
+  })
+
+  test('put what a schema is first, then the union option it sits in', () => {
+    const Doc = z.union([z.string(), z.object({ id: z.custom<string>((v) => typeof v === 'string') })])
+    const [warning] = warnings(() => fc.sample(valid(Doc), { numRuns: 20, seed: 1 }))
+    expect(warning).toContain("Can't generate values for id (custom; in union option 2 of 2: object (id))")
   })
 
   test('list every option when none can be generated', () => {
