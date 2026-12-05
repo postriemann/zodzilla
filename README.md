@@ -292,7 +292,7 @@ Measured with `pnpm bench` on an Apple M5 Max with Node 24. All figures are per 
 
 A check makes 200 values, which takes about 2 milliseconds, so how long one takes comes down to your own code. The endpoint figure includes Hono's routing, `zValidator`, and building each `Request` and `Response`.
 
-GitHub's CI runners come in at around a third to a half of these figures. Every CI run prints its own in the Benchmark step.
+GitHub's CI runners come in at roughly a third to two thirds of these figures, and vary from run to run. Every CI run prints its own in the Benchmark step.
 
 ## Reference
 
