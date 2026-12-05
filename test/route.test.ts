@@ -206,3 +206,11 @@ describe('misuse', () => {
     expect(zz.checkRoute).toBe(checkRoute)
   })
 })
+
+test('headers can be worked out for each request', async () => {
+  let calls = 0
+  const headers = () => ({ 'x-request-id': String(++calls) })
+  const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+  await checkRoute(app.fetch, { ...post, headers })
+  expect(calls).toBeGreaterThanOrEqual(200)
+})

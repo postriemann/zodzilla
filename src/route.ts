@@ -22,8 +22,11 @@ export interface RouteOptions<S extends Schema> extends Options {
   allowStatus?: number[]
   /** Statuses an invalid body must get. Default [400, 422] */
   rejectStatus?: number[]
-  /** Headers to send with every request, like an auth token. content-type is already application/json */
-  headers?: Record<string, string>
+  /**
+   * Headers to send with every request. content-type is already application/json. A function is called for each
+   * request, for headers that change, like a token that expires or a signature
+   */
+  headers?: HeaderSource
   /** Bodies to always try first, like the `always test it` line from an earlier failure */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
@@ -31,6 +34,12 @@ export interface RouteOptions<S extends Schema> extends Options {
   numRuns?: number
   seed?: number
 }
+
+/** Headers, or a function that works them out for each request */
+export type HeaderSource = Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
+
+const headersFrom = async (source: HeaderSource | undefined) =>
+  typeof source === 'function' ? await source() : (source ?? {})
 
 /** A request body sent exactly as written, for pinning bodies that aren't valid JSON */
 export class RawBody {
@@ -80,7 +89,7 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
   const send = async (text: string): Promise<Reply> => {
     const request = new Request(new URL(path, 'http://localhost'), {
       method,
-      headers: { 'content-type': 'application/json', ...options.headers },
+      headers: { 'content-type': 'application/json', ...(await headersFrom(options.headers)) },
       body: text,
     })
     // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and

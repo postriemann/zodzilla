@@ -3,6 +3,6 @@ export { check, type CheckOptions, type CheckParsedOptions, type Outcome } from 
 export { describeSchema, ZodzillaError } from './internal.js'
 export { invalid, type InvalidInput } from './invalid.js'
 export { type Matcher, type MatchedSchema, type MatchInfo, override, type Options, type Override } from './options.js'
-export { checkRoute, rawBody, type RouteOptions } from './route.js'
+export { checkRoute, type HeaderSource, rawBody, type RouteOptions } from './route.js'
 export { CheckFailure } from './runner.js'
 export { parsed, valid } from './valid.js'
