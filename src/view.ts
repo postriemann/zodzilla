@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { type ChainsOptions, checkChains } from './chains.js'
 import { type Flow, type FlowEvent, type FlowOptions, checkFlow, flow as defineFlow } from './flow.js'
-import { type FlowSpec, flowFromSpec } from './flow-spec.js'
+import { type FlowSpec, flowFromSpec, flowSpecToCode } from './flow-spec.js'
 import { type Schema, accepts, defOf, describeSchema, ZodzillaError } from './internal.js'
 import { idLike } from './isolation.js'
 import { kindOfKey, resourceOf } from './links.js'
@@ -209,7 +209,10 @@ export async function view({
       })
       return
     }
-    if (request.method === 'POST' && ['/run', '/stop', '/finish', '/flows', '/flows/delete'].includes(path)) {
+    if (
+      request.method === 'POST' &&
+      ['/run', '/stop', '/finish', '/flows', '/flows/delete', '/flows/code'].includes(path)
+    ) {
       // Only the page itself may start checks: other sites can't send its token, or a custom header without asking
       const origin = request.headers.origin
       const own = origin === undefined || new URL(origin).host === request.headers.host
@@ -224,9 +227,17 @@ export async function view({
         void close()
         return
       }
-      if (path === '/flows' || path === '/flows/delete') {
+      if (path === '/flows' || path === '/flows/delete' || path === '/flows/code') {
         void readJson(request).then(
           async (body) => {
+            if (path === '/flows/code') {
+              const { spec } = (body ?? {}) as { spec?: FlowSpec }
+              try {
+                return json(response, 200, { code: flowSpecToCode(spec as FlowSpec) })
+              } catch {
+                return json(response, 400, { error: "That isn't a flow spec zodzilla can write as code" })
+              }
+            }
             if (path === '/flows/delete') {
               const { name } = (body ?? {}) as { name?: unknown }
               if (typeof name !== 'string' || !specs.has(name)) {

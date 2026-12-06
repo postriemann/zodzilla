@@ -6,6 +6,8 @@ export const PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>zodzilla live</title>
+<link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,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">
+<link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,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">
 <style>
 :root {
   --bg: #0e1217; --panel: #151b23; --panel-2: #1a222c; --panel-3: #202a36; --line: #26303c; --line-2: #313d4b;
@@ -26,7 +28,7 @@ button { font: inherit; color: inherit; }
 /* Header */
 header { position: relative; display: flex; align-items: center; gap: 16px; padding: 0 14px; height: 48px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .mark { font-weight: 700; letter-spacing: .14em; font-size: 12px; display: flex; align-items: center; gap: 9px; white-space: nowrap; }
-.mark i { width: 13px; height: 13px; border: 2px solid var(--accent-2); transform: rotate(45deg); display: inline-block; }
+.mark img { width: 24px; height: 24px; display: block; }
 .mark span { color: var(--muted); font-weight: 500; }
 #job { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); min-width: 0; }
 #job b { color: var(--text); font-weight: 600; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -191,7 +193,58 @@ td.warn { color: var(--denied); }
 .legend { display: flex; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
 .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; background: var(--c); vertical-align: -1px; }
 
-@media (max-width: 1100px) { .detail { grid-template-columns: 1fr; } }
+/* Header navigation */
+.pages { display: flex; gap: 2px; height: 100%; }
+.pages button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 0 12px; cursor: pointer; font-size: 12.5px; height: 100%; display: inline-flex; align-items: center; gap: 6px; }
+.pages button[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent-2); }
+.pages .count { font: 600 10.5px var(--mono); border-radius: 999px; padding: 0 6px; background: var(--panel-3); color: var(--muted); }
+.pages .count.bad { background: rgba(231,106,110,.18); color: #ffb3b5; }
+
+/* Failures page */
+.split { display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 16px; align-items: start; }
+.flist { display: grid; gap: 8px; }
+.fitem { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 10px 12px; cursor: pointer; display: grid; gap: 4px; }
+.fitem:hover { border-color: var(--line-2); background: var(--panel-2); }
+.fitem[aria-current="true"] { border-color: var(--crash); box-shadow: inset 3px 0 var(--crash); }
+.fitem .hl { font: 600 12px var(--mono); color: #ffc9ca; overflow-wrap: anywhere; }
+.fitem .where { font-size: 11.5px; color: var(--muted); }
+.facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; font-size: 12.5px; margin: 12px 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.link { background: none; border: 0; color: var(--accent-2); cursor: pointer; padding: 0; font: inherit; }
+.link:hover { text-decoration: underline; }
+
+/* Flow editor */
+.editor { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; align-items: start; }
+.field-label { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; font-weight: 600; display: block; margin-bottom: 5px; }
+.input, .select { background: var(--bg); border: 1px solid var(--line-2); color: var(--text); font: 12.5px var(--mono); padding: 6px 8px; border-radius: 4px; width: 100%; }
+.input:focus, .select:focus { outline: none; border-color: var(--accent-2); }
+.input.name { font: 600 15px var(--mono); padding: 8px 10px; }
+.stepcard { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; margin-top: 12px; }
+.stepcard.invalid { border-color: #5c2326; }
+.stephead { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.stephead .n { font: 600 11px var(--mono); color: var(--muted); letter-spacing: .06em; white-space: nowrap; }
+.stephead .tools { margin-left: auto; display: flex; gap: 2px; }
+.icon { background: none; border: 1px solid transparent; color: var(--muted); border-radius: 4px; width: 26px; height: 26px; cursor: pointer; }
+.icon:hover { color: var(--text); border-color: var(--line-2); background: var(--panel-2); }
+.icon:disabled { opacity: .3; cursor: default; }
+.stepbody { padding: 10px 12px; display: grid; gap: 10px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fields { display: grid; gap: 6px; }
+.frow { display: grid; grid-template-columns: minmax(120px, 180px) 120px minmax(0, 1fr); gap: 8px; align-items: center; }
+.frow .fname { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .ftype { display: block; font: 10.5px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.idtag { font: 600 9.5px var(--mono); color: #8ab8ff; border: 1px solid #2d4a72; border-radius: 3px; padding: 0 4px; margin-left: 4px; }
+.fromstep { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 6px; }
+.addstep { margin-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.preview { position: sticky; top: 16px; display: grid; gap: 16px; }
+pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6ccd4; overflow: auto; max-height: 340px; background: var(--bg); }
+.errors { color: #ffb3b5; font-size: 12.5px; background: #2a1416; border: 1px solid #5c2326; border-radius: 6px; padding: 8px 12px; margin-top: 12px; }
+.editbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.side-new { background: none; border: 0; color: var(--accent-2); cursor: pointer; font: 600 10.5px system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; padding: 0; }
+.tag { font: 9.5px var(--mono); color: var(--muted); border: 1px solid var(--line-2); border-radius: 3px; padding: 0 4px; }
+
+@media (max-width: 1100px) { .detail, .split, .editor { grid-template-columns: 1fr; } .preview { position: static; } }
 @media (max-width: 760px) {
   html, body { height: auto; }
   body { display: block; }
@@ -207,7 +260,8 @@ td.warn { color: var(--denied); }
 </head>
 <body>
 <header>
-  <div class="mark"><i></i>ZODZILLA <span>/ FLOW OPERATIONS</span></div>
+  <div class="mark"><img src="data:image/png;base64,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" alt="" width="24" height="24">ZODZILLA <span>/ FLOW OPERATIONS</span></div>
+  <div class="pages" id="pages"></div>
   <div id="job"></div>
   <div class="head-right">
     <button class="btn small" id="copyjson" title="Copy every result as JSON, to give to an agent">Copy JSON</button>
@@ -251,7 +305,13 @@ td.warn { color: var(--denied); }
 
   // What the person has chosen
   var selected = {}
+  // Where the person is: the overview, a check, the failures, or the flow editor
+  var pageName = 'overview'
   var openName = null
+  var failureKey = null
+  var draft = null
+  var editorDirty = true
+  var lastMainKey = null
   var openStep = {}
   var filter = 'all'
   var query = ''
@@ -285,7 +345,7 @@ td.warn { color: var(--denied); }
   function handle(event) {
     if (event.type === 'job') {
       job = event
-      if (event.state === 'running' && event.total === 1) openName = event.check
+      if (event.state === 'running' && event.total === 1 && pageName !== 'edit') { pageName = 'check'; openName = event.check }
       sideDirty = true
       return schedule()
     }
@@ -424,7 +484,7 @@ td.warn { color: var(--denied); }
 
   // Sidebar
   function items() {
-    var list = catalog.flows.map(function (f) { return { name: f.name, kind: 'flow', meta: f.steps.length + ' steps' } })
+    var list = catalog.flows.map(function (f) { return { name: f.name, kind: 'flow', meta: f.steps.length + ' steps', editable: f.editable } })
       .concat(catalog.endpoints.map(function (e) { return { name: e.name, kind: 'endpoint', group: groupOf(e.name) } }))
     // Checks that ran without being in the catalog, like chains, or flows checked elsewhere
     order.forEach(function (name) { if (!list.some(function (i) { return i.name === name })) list.push({ name: name, kind: 'other' }) })
@@ -468,8 +528,10 @@ td.warn { color: var(--denied); }
     list.appendChild(bar)
     if (!shown.length) list.appendChild(el('div', { class: 'section', style: 'text-transform:none;letter-spacing:0;font-weight:400' }, 'Nothing matches'))
     var flows = shown.filter(function (i) { return i.kind === 'flow' })
-    if (flows.length) {
-      list.appendChild(add(el('div', { class: 'section' }, 'Flows'), el('span', {}, String(flows.length))))
+    if (catalog.endpoints.length || flows.length) {
+      var newFlow = el('button', { class: 'side-new', type: 'button', title: 'Make a flow from the endpoints' }, '+ New flow')
+      newFlow.onclick = function () { go('edit', null) }
+      list.appendChild(add(el('div', { class: 'section' }, 'Flows'), catalog.endpoints.length ? newFlow : el('span', {}, String(flows.length))))
       flows.forEach(function (i) { list.appendChild(row(i, 'flow')) })
     }
     var endpoints = shown.filter(function (i) { return i.kind === 'endpoint' })
@@ -510,19 +572,24 @@ td.warn { color: var(--denied); }
   }
   function row(item, kind) {
     var status = statusOf(item.name), ran = !!checks[item.name] && checks[item.name].status !== 'idle'
-    var r = el('div', { class: 'row ' + kind + (openName === item.name ? ' open' : ''), title: item.name })
+    var r = el('div', { class: 'row ' + kind + (pageName === 'check' && openName === item.name ? ' open' : ''), title: item.name })
     var box = el('input', { type: 'checkbox', 'aria-label': 'Select ' + item.name, disabled: item.kind === 'other' })
     box.checked = !!selected[item.name]
     box.onclick = function (e) { e.stopPropagation(); selected[item.name] = box.checked; sideDirty = true; schedule() }
     var shortName = item.kind === 'endpoint' && item.name.indexOf(item.group + '.') === 0 ? item.name.slice(item.group.length + 1) : item.name
     var go = el('button', { class: 'go' + (ran ? ' has' : ''), type: 'button', 'aria-label': 'Show results for ' + item.name, title: ran ? 'Show results' : 'Not run yet' }, '›')
-    add(r, box, el('span', { class: 'dot ' + status, title: status.replace('-', ' ') }), el('span', { class: 'name' }, shortName), item.meta ? el('span', { class: 'meta' }, item.meta) : null, go)
+    var edit = null
+    if (item.editable) {
+      edit = el('button', { class: 'go has', type: 'button', title: 'Edit this flow', 'aria-label': 'Edit ' + item.name, style: 'font-size:12px' }, '✎')
+      edit.onclick = function (e) { e.stopPropagation(); goTo('edit', item.name) }
+    }
+    add(r, box, el('span', { class: 'dot ' + status, title: status.replace('-', ' ') }), el('span', { class: 'name' }, shortName), item.meta ? el('span', { class: 'meta' }, item.meta) : null, edit, go)
     // Clicking a check shows its results once it has some, and picks it before then
     r.onclick = function () {
-      if (ran) { openName = item.name; sideDirty = true; schedule() }
+      if (ran) goTo('check', item.name)
       else if (item.kind !== 'other') { selected[item.name] = !selected[item.name]; sideDirty = true; schedule() }
     }
-    go.onclick = function (e) { e.stopPropagation(); if (ran) { openName = item.name; sideDirty = true; schedule() } }
+    go.onclick = function (e) { e.stopPropagation(); if (ran) goTo('check', item.name) }
     return r
   }
   function renderControls() {
@@ -547,18 +614,42 @@ td.warn { color: var(--denied); }
   }
 
   // Main
-  // The open check lives in the address, so a link opens it and Back goes back
+  function goTo(page, name) { go(page, name) }
+  function go(page, name) {
+    pageName = page
+    if (page === 'check') openName = name
+    if (page === 'failures') failureKey = name || null
+    if (page === 'edit') { startEditing(name); editorDirty = true }
+    sideDirty = true
+    schedule()
+  }
+
+  // Where the person is lives in the address, so a link opens it and Back goes back
   var shownInAddress = null
+  function addressOf() {
+    if (pageName === 'check' && openName) return '#check/' + encodeURIComponent(openName)
+    if (pageName === 'failures') return '#failures' + (failureKey ? '/' + encodeURIComponent(failureKey) : '')
+    if (pageName === 'edit') return draft && draft.original ? '#edit/' + encodeURIComponent(draft.original) : '#new'
+    return ''
+  }
   function syncAddress() {
-    if (openName === shownInAddress) return
-    shownInAddress = openName
-    var target = openName ? '#' + encodeURIComponent(openName) : location.pathname + location.search
-    if (location.hash.slice(1) !== (openName ? encodeURIComponent(openName) : '')) history.pushState(null, '', target)
+    var target = addressOf()
+    if (target === shownInAddress) return
+    shownInAddress = target
+    if (location.hash !== target) history.pushState(null, '', target || location.pathname + location.search)
   }
   function fromAddress() {
     var hash = location.hash.slice(1)
-    openName = hash ? decodeURIComponent(hash) : null
-    shownInAddress = openName
+    var slash = hash.indexOf('/')
+    var head = slash === -1 ? hash : hash.slice(0, slash)
+    var rest = slash === -1 ? '' : decodeURIComponent(hash.slice(slash + 1))
+    if (head === 'check') { pageName = 'check'; openName = rest }
+    else if (head === 'failures') { pageName = 'failures'; failureKey = rest || null }
+    else if (head === 'new') { pageName = 'edit'; startEditing(null); editorDirty = true }
+    else if (head === 'edit') { pageName = 'edit'; startEditing(rest); editorDirty = true }
+    else if (hash) { pageName = 'check'; openName = decodeURIComponent(hash) }
+    else pageName = 'overview'
+    shownInAddress = addressOf()
     sideDirty = true
     schedule()
   }
@@ -568,14 +659,38 @@ td.warn { color: var(--denied); }
   function render() {
     syncAddress()
     renderHeader()
+    renderPages()
     renderSide()
     renderControls()
     var main = document.getElementById('main')
-    var keep = main.scrollTop
-    var check = openName && checks[openName]
-    if (check && check.steps.length) renderCheck(main, check)
+    // The editor and the failures only redraw when what they show changes, so typing and reading aren't lost
+    var key = pageName === 'edit' ? 'edit' : pageName === 'failures' ? 'failures:' + failureKey + ':' + allFailures().length + ':' + JSON.stringify(reportsOpen) : null
+    if (key !== null && key === lastMainKey && !(pageName === 'edit' && editorDirty)) return
+    lastMainKey = key
+    var keep = key === null || pageName === 'edit' ? main.scrollTop : 0
+    if (pageName === 'edit') { renderEditor(main); editorDirty = false }
+    else if (pageName === 'failures') renderFailures(main)
+    else if (pageName === 'check' && openName && checks[openName] && checks[openName].steps.length) renderCheck(main, checks[openName])
     else renderOverview(main)
     main.scrollTop = keep
+  }
+
+  function allFailures() {
+    var all = []
+    order.forEach(function (n) { checks[n].failures.forEach(function (f, i) { all.push({ key: n + '#' + i, failure: f, check: checks[n] }) }) })
+    return all
+  }
+  function renderPages() {
+    var holder = document.getElementById('pages')
+    holder.textContent = ''
+    var failures = allFailures().length
+    ;[['overview', 'Overview'], ['failures', 'Failures']].forEach(function (p) {
+      var current = pageName === p[0] || (p[0] === 'overview' && pageName === 'check')
+      var b = el('button', { type: 'button', 'aria-current': current ? 'page' : undefined }, p[1])
+      if (p[0] === 'failures') b.appendChild(el('span', { class: 'count' + (failures ? ' bad' : '') }, String(failures)))
+      b.onclick = function () { go(p[0]) }
+      holder.appendChild(b)
+    })
   }
 
   function renderOverview(main) {
@@ -611,8 +726,14 @@ td.warn { color: var(--denied); }
     var failures = []
     ran.forEach(function (n) { checks[n].failures.forEach(function (f) { failures.push(f) }) })
     if (failures.length) {
-      page.appendChild(el('h2', {}, 'Failures'))
-      failures.forEach(function (f) { page.appendChild(failureCard(f, true)) })
+      var head = add(el('h2', { style: 'display:flex;justify-content:space-between' }), el('span', {}, 'Failures'))
+      var all = el('button', { class: 'link', type: 'button', style: 'text-transform:none;letter-spacing:0;font-weight:500' }, 'See them all ›')
+      all.onclick = function () { go('failures') }
+      head.appendChild(all)
+      page.appendChild(head)
+      var list = el('div', { class: 'flist' })
+      allFailures().slice(0, 5).forEach(function (item) { list.appendChild(failureItem(item)) })
+      page.appendChild(list)
     }
     page.appendChild(el('h2', {}, 'Results'))
     var table = el('table')
@@ -625,7 +746,7 @@ td.warn { color: var(--denied); }
       var tr = el('tr', { tabindex: '0' })
       add(tr, add(el('td'), statusChip(c.status)), el('td', { class: 'name', title: n }, n), add(el('td'), el('span', { class: 'kind-chip' }, c.kind)),
         el('td', {}, num(c.runs)), el('td', {}, num(t.calls)), neverSucceeded(c, t) ? el('td', { class: 'warn', title: 'No call succeeded: see the check for why' }, '0% ⚠') : el('td', {}, t.calls ? Math.round(t.success / t.calls * 100) + '%' : '–'), el('td', {}, ms(percentile(allTimes(c), .95))))
-      tr.onclick = function () { openName = n; sideDirty = true; schedule() }
+      tr.onclick = function () { go('check', n) }
       tr.onkeydown = function (e) { if (e.key === 'Enter') tr.onclick() }
       body.appendChild(tr)
     })
@@ -646,8 +767,13 @@ td.warn { color: var(--denied); }
     add(top, text)
     if (withLink) {
       var open = el('button', { class: 'btn small', type: 'button' }, 'Open check ›')
-      open.onclick = function () { openName = f.flow; sideDirty = true; schedule() }
+      open.onclick = function () { go('check', f.flow) }
       top.appendChild(open)
+    } else {
+      var index = (checks[f.flow] ? checks[f.flow].failures.indexOf(f) : 0)
+      var inList = el('button', { class: 'btn small', type: 'button' }, 'Open in Failures ›')
+      inList.onclick = function () { go('failures', f.flow + '#' + index) }
+      top.appendChild(inList)
     }
     card.appendChild(top)
     var tools = el('div', { class: 'tools' })
@@ -668,6 +794,316 @@ td.warn { color: var(--denied); }
     return card
   }
 
+  function failureItem(item) {
+    var b = el('button', { class: 'fitem', type: 'button', 'aria-current': String(pageName === 'failures' && failureKey === item.key) })
+    var step = item.check.steps[item.failure.step - 1]
+    add(b, el('span', { class: 'hl' }, item.failure.headline), el('span', { class: 'where' }, item.check.name + ' · step ' + item.failure.step + (step ? ' · ' + step.endpoint + ' as ' + step.as : '')))
+    b.onclick = function () { go('failures', item.key) }
+    return b
+  }
+  function renderFailures(main) {
+    main.textContent = ''
+    var page = el('div', { class: 'page' })
+    main.appendChild(page)
+    var all = allFailures()
+    add(page, el('h1', {}, 'Failures'), el('p', { class: 'lede' }, all.length
+      ? all.length + (all.length === 1 ? ' failure' : ' failures') + ' found, each simplified to the smallest run that still fails.'
+      : 'None found yet. Every failure a check finds shows here in full, to read, copy or hand to an agent.'))
+    if (!all.length) return
+    var chosen = all.filter(function (item) { return item.key === failureKey })[0] || all[0]
+    var split = el('div', { class: 'split' })
+    var list = el('div', { class: 'flist' })
+    all.forEach(function (item) {
+      var node = failureItem(item)
+      if (item === chosen) node.setAttribute('aria-current', 'true')
+      list.appendChild(node)
+    })
+    split.appendChild(list)
+    split.appendChild(failureDetail(chosen))
+    page.appendChild(split)
+  }
+  function failureDetail(item) {
+    var f = item.failure, check = item.check, step = check.steps[f.step - 1] || {}
+    var box = el('div', { class: 'box' })
+    var inner = el('div', { style: 'padding:14px 16px' })
+    add(inner, el('div', { class: 'hl', style: 'font:600 13.5px var(--mono);color:#ffc9ca;overflow-wrap:anywhere' }, f.headline))
+    var facts = el('dl', { class: 'facts' })
+    var checkLink = el('button', { class: 'link', type: 'button' }, check.name)
+    checkLink.onclick = function () { go('check', check.name) }
+    ;[['Check', checkLink], ['Step', document.createTextNode(f.step + (step.endpoint ? ', ' + step.endpoint : ''))], ['As', document.createTextNode(step.as || '–')],
+      ['Expects', document.createTextNode(step.expect || 'any')], ['Replay', document.createTextNode(f.replay)]]
+      .forEach(function (row) { facts.appendChild(el('dt', {}, row[0])); facts.appendChild(add(el('dd'), row[1])) })
+    inner.appendChild(facts)
+    var tools = el('div', { class: 'tools', style: 'display:flex;gap:6px;flex-wrap:wrap' })
+    var copyReport = el('button', { class: 'btn small', type: 'button' }, 'Copy report')
+    copyReport.onclick = function () { copy(f.report, 'Report') }
+    var copyReplay = el('button', { class: 'btn small', type: 'button' }, 'Copy replay')
+    copyReplay.onclick = function () { copy(f.replay, 'Replay token') }
+    add(tools, copyReport, copyReplay)
+    if (f.plan) {
+      var copyPlan = el('button', { class: 'btn small', type: 'button', title: 'The simplified run that fails, as zz.checkFlow takes in examples' }, 'Copy plan')
+      copyPlan.onclick = function () { copy(JSON.stringify(f.plan, null, 2), 'Plan') }
+      tools.appendChild(copyPlan)
+    }
+    var exp = el('button', { class: 'btn small', type: 'button', title: 'Everything about this check, for an agent to debug from' }, 'Export JSON')
+    exp.onclick = function () { exported(check.name).then(function (data) { download(data, fileName(check.name)) }) }
+    tools.appendChild(exp)
+    inner.appendChild(tools)
+    box.appendChild(inner)
+    box.appendChild(add(el('div', { class: 'box-title' }), el('span', {}, 'Report'), el('span', {}, 'as the test runner shows it')))
+    box.appendChild(el('pre', { class: 'report', style: 'margin:0;border:0;border-radius:0;max-height:none' }, f.report))
+    return box
+  }
+
+  // The flow editor: a flow as a spec, which the view saves, runs and writes as code
+  function startEditing(name) {
+    var existing = name && catalog.flows.filter(function (f) { return f.name === name && f.editable })[0]
+    draft = existing
+      ? { original: existing.name, spec: JSON.parse(JSON.stringify(existing.spec)), errors: '' }
+      : { original: null, wanted: name || null, spec: { name: '', steps: [] }, errors: '' }
+    draft.spec.steps.forEach(function (step) { step.input = step.input || {} })
+  }
+  function endpointInfo(name) { return catalog.endpoints.filter(function (e) { return e.name === name })[0] }
+  function isRef(value) { return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && value.$ref ? value : null }
+  // A field that takes an id gets it from the latest earlier step about that kind of thing, like projectId from projects.create
+  function defaultsFor(index, endpoint) {
+    var input = {}
+    var info = endpointInfo(endpoint)
+    if (!info) return input
+    info.fields.forEach(function (field) {
+      if (!field.idLike || !field.kind) return
+      for (var j = index - 1; j >= 0; j--) {
+        var earlier = endpointInfo(draft.spec.steps[j].endpoint)
+        if (earlier && earlier.resource === field.kind) { input[field.name] = { $ref: { step: j + 1, path: ['id'] } }; return }
+      }
+    })
+    return input
+  }
+  function specToSave() {
+    return {
+      name: draft.spec.name.trim(),
+      steps: draft.spec.steps.map(function (step) {
+        var out = { endpoint: step.endpoint }
+        if (step.as) out.as = step.as
+        if (step.expect && step.expect !== 'any') out.expect = step.expect
+        if (step.input && Object.keys(step.input).length) out.input = step.input
+        return out
+      }),
+    }
+  }
+  function changed(structural) { if (structural) { editorDirty = true; schedule() } previewSoon() }
+  var previewTimer = null
+  function previewSoon() { clearTimeout(previewTimer); previewTimer = setTimeout(renderPreview, 250) }
+  function renderPreview() {
+    var holder = document.getElementById('preview')
+    if (!holder || !draft) return
+    holder.textContent = ''
+    var spec = specToSave()
+    var graphBox = add(el('div', { class: 'box' }), add(el('div', { class: 'box-title' }), el('span', {}, 'Preview'), el('span', {}, spec.steps.length + (spec.steps.length === 1 ? ' step' : ' steps'))))
+    var preview = { name: spec.name, steps: spec.steps.map(function (step, i) {
+      var after = []
+      Object.keys(step.input || {}).forEach(function (k) { var r = isRef(step.input[k]); if (r && after.indexOf(r.$ref.step) === -1) after.push(r.$ref.step) })
+      return { step: i + 1, endpoint: step.endpoint || '(pick an endpoint)', as: step.as || (catalog.actors || ['anyone'])[0], expect: step.expect || 'any', after: after }
+    }), depth: {}, counts: {}, ms: {}, hits: {}, failures: [] }
+    layout(preview)
+    var g = el('div', { id: 'graph', style: 'max-height:300px' })
+    g.appendChild(spec.steps.length ? drawGraph(preview) : el('div', { class: 'empty-note', style: 'padding:24px 14px' }, 'Add a step to see the flow here'))
+    graphBox.appendChild(g)
+    holder.appendChild(graphBox)
+    var codeBox = add(el('div', { class: 'box' }), add(el('div', { class: 'box-title' }), el('span', {}, 'As code'), el('span', {}, 'for a test')))
+    var pre = el('pre', { class: 'code' }, '…')
+    codeBox.appendChild(pre)
+    holder.appendChild(codeBox)
+    if (!spec.steps.length || !spec.name) { pre.textContent = spec.name ? '// Add a step' : '// Name the flow'; return }
+    post('/flows/code', { spec: spec }).then(function (r) { pre.textContent = r.code }, function (error) { pre.textContent = '// ' + error.message })
+  }
+  function renderEditor(main) {
+    if (!draft) startEditing(null)
+    main.textContent = ''
+    var page = el('div', { class: 'page' })
+    main.appendChild(page)
+    add(page, el('h1', {}, draft.original ? 'Edit a flow' : 'New flow'), el('p', { class: 'lede' }, 'A journey through the app: each step calls an endpoint as an actor. Fields you leave made up come from the schema, fresh each run, and a field can take what an earlier step returned.'))
+    var editor = el('div', { class: 'editor' })
+    var left = el('div', { style: 'min-width:0' })
+    var nameLabel = el('label', { class: 'field-label', for: 'flowname' }, 'Name')
+    var name = el('input', { class: 'input name', id: 'flowname', placeholder: 'like: share a project with a colleague', value: draft.spec.name, autocomplete: 'off' })
+    name.addEventListener('input', function () { draft.spec.name = name.value; changed(false) })
+    add(left, nameLabel, name)
+    var actors = catalog.actors || ['anyone']
+    draft.spec.steps.forEach(function (step, i) { left.appendChild(stepCard(step, i, actors)) })
+    // Adding a step: pick its endpoint from a searchable list
+    var add1 = el('div', { class: 'addstep' })
+    var pick = el('input', { class: 'input', list: 'endpoint-list', placeholder: draft.spec.steps.length ? 'Add a step: search endpoints' : 'First step: search endpoints, like projects.create', 'aria-label': 'Endpoint for a new step' })
+    var listEl = el('datalist', { id: 'endpoint-list' })
+    catalog.endpoints.forEach(function (e) { listEl.appendChild(el('option', { value: e.name })) })
+    var addBtn = el('button', { class: 'btn', type: 'button' }, 'Add step')
+    var addStep = function () {
+      var value = pick.value.trim()
+      if (!endpointInfo(value)) { toast(value ? 'No endpoint called ' + value : 'Pick an endpoint first'); return }
+      var index = draft.spec.steps.length
+      draft.spec.steps.push({ endpoint: value, as: actors[0], expect: 'any', input: defaultsFor(index, value) })
+      pick.value = ''
+      changed(true)
+      setTimeout(function () { var next = document.querySelector('.addstep input'); if (next) next.focus() }, 0)
+    }
+    addBtn.onclick = addStep
+    pick.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addStep() } })
+    // Picking from the list adds the step straight away; typing waits for Enter
+    pick.addEventListener('input', function (e) { if ((!e.inputType || e.inputType === 'insertReplacementText') && endpointInfo(pick.value.trim())) addStep() })
+    add(add1, pick, addBtn, listEl)
+    left.appendChild(add1)
+    if (draft.errors) left.appendChild(el('div', { class: 'errors', role: 'alert' }, draft.errors))
+    var bar = el('div', { class: 'editbar' })
+    var save = el('button', { class: 'btn', type: 'button' }, 'Save')
+    var saveRun = el('button', { class: 'btn primary', type: 'button' }, 'Save and run')
+    save.onclick = function () { saveDraft(false) }
+    saveRun.onclick = function () { saveDraft(true) }
+    var copyCode = el('button', { class: 'btn', type: 'button' }, 'Copy as code')
+    copyCode.onclick = function () { post('/flows/code', { spec: specToSave() }).then(function (r) { copy(r.code, 'Code') }, function (error) { toast(error.message) }) }
+    var copyJson = el('button', { class: 'btn', type: 'button' }, 'Copy JSON')
+    copyJson.onclick = function () { copy(JSON.stringify(specToSave(), null, 2), 'Flow as JSON') }
+    var cancel = el('button', { class: 'btn ghost', type: 'button' }, 'Cancel')
+    cancel.onclick = function () { draft = null; go('overview') }
+    add(bar, saveRun, save, copyCode, copyJson, cancel)
+    if (draft.original) {
+      var del = el('button', { class: 'btn danger', type: 'button', style: 'margin-left:auto' }, 'Delete')
+      del.onclick = function () {
+        if (!confirm('Delete the flow “' + draft.original + '”?')) return
+        post('/flows/delete', { name: draft.original }).then(function () { toast('Deleted'); draft = null; loadCatalog(); go('overview') }, function (error) { toast(error.message) })
+      }
+      bar.appendChild(del)
+    }
+    left.appendChild(bar)
+    editor.appendChild(left)
+    editor.appendChild(el('div', { class: 'preview', id: 'preview' }))
+    page.appendChild(editor)
+    setTimeout(renderPreview, 0)
+  }
+  function stepCard(step, i, actors) {
+    var info = endpointInfo(step.endpoint)
+    var card = el('div', { class: 'stepcard' + (info ? '' : ' invalid') })
+    var head = el('div', { class: 'stephead' })
+    head.appendChild(el('span', { class: 'n' }, 'STEP ' + String(i + 1).padStart(2, '0')))
+    var endpoint = el('input', { class: 'input', list: 'endpoint-list', value: step.endpoint, 'aria-label': 'Endpoint for step ' + (i + 1) })
+    endpoint.addEventListener('change', function () {
+      if (!endpointInfo(endpoint.value.trim())) { toast('No endpoint called ' + endpoint.value); endpoint.value = step.endpoint; return }
+      step.endpoint = endpoint.value.trim()
+      step.input = defaultsFor(i, step.endpoint)
+      changed(true)
+    })
+    head.appendChild(endpoint)
+    var tools = el('div', { class: 'tools' })
+    var up = el('button', { class: 'icon', type: 'button', title: 'Move up', 'aria-label': 'Move step ' + (i + 1) + ' up', disabled: i === 0 }, '↑')
+    var down = el('button', { class: 'icon', type: 'button', title: 'Move down', 'aria-label': 'Move step ' + (i + 1) + ' down', disabled: i === draft.spec.steps.length - 1 }, '↓')
+    var remove = el('button', { class: 'icon', type: 'button', title: 'Remove', 'aria-label': 'Remove step ' + (i + 1) }, '×')
+    up.onclick = function () { moveStep(i, -1) }
+    down.onclick = function () { moveStep(i, 1) }
+    remove.onclick = function () { removeStep(i) }
+    add(tools, up, down, remove)
+    head.appendChild(tools)
+    card.appendChild(head)
+    var body = el('div', { class: 'stepbody' })
+    var two = el('div', { class: 'two' })
+    var as = el('select', { class: 'select', 'aria-label': 'Who step ' + (i + 1) + ' runs as' })
+    actors.forEach(function (a) { var o = el('option', { value: a }, 'as ' + a); if (a === (step.as || actors[0])) o.selected = true; as.appendChild(o) })
+    as.addEventListener('change', function () { step.as = as.value; changed(false) })
+    var expectSel = el('select', { class: 'select', 'aria-label': 'What step ' + (i + 1) + ' must do' })
+    ;[['any', 'expects anything but a crash'], ['success', 'expects success'], ['denied', 'expects denied'], ['not-found', 'expects not found'], ['invalid', 'expects invalid']]
+      .forEach(function (x) { var o = el('option', { value: x[0] }, x[1]); if (x[0] === (step.expect || 'any')) o.selected = true; expectSel.appendChild(o) })
+    expectSel.addEventListener('change', function () { step.expect = expectSel.value; changed(false) })
+    add(two, as, expectSel)
+    body.appendChild(two)
+    if (info && info.fields.length) {
+      var fields = el('div', { class: 'fields' })
+      info.fields.forEach(function (field) { fields.appendChild(fieldRow(step, i, field)) })
+      body.appendChild(add(el('div'), el('span', { class: 'field-label' }, 'Input'), fields))
+    } else if (info) body.appendChild(el('div', { class: 'muted', style: 'font-size:12px' }, 'Its input is made up from its schema, fresh each run.'))
+    else body.appendChild(el('div', { class: 'bad', style: 'font-size:12px' }, 'There’s no endpoint called ' + step.endpoint + ' any more. Pick another.'))
+    card.appendChild(body)
+    return card
+  }
+  function fieldRow(step, i, field) {
+    var row = el('div', { class: 'frow' })
+    var label = add(el('div', { style: 'min-width:0' }), add(el('span', { class: 'fname', title: field.name }, field.name), field.idLike ? el('span', { class: 'idtag' }, 'id') : null), el('span', { class: 'ftype', title: field.type }, field.type + (field.optional ? ', optional' : '')))
+    var current = step.input[field.name]
+    var mode = current === undefined ? 'made-up' : isRef(current) ? 'step' : 'value'
+    var modeSel = el('select', { class: 'select', 'aria-label': 'Where step ' + (i + 1) + '’s ' + field.name + ' comes from' })
+    ;[['made-up', 'Made up'], ['value', 'Fixed value']].concat(i > 0 ? [['step', 'From a step']] : []).forEach(function (m) { var o = el('option', { value: m[0] }, m[1]); if (m[0] === mode) o.selected = true; modeSel.appendChild(o) })
+    modeSel.addEventListener('change', function () {
+      if (modeSel.value === 'made-up') delete step.input[field.name]
+      else if (modeSel.value === 'value') step.input[field.name] = ''
+      else step.input[field.name] = { $ref: { step: i, path: ['id'] } }
+      changed(true)
+    })
+    var control
+    if (mode === 'value') {
+      control = el('input', { class: 'input', value: typeof current === 'string' ? current : JSON.stringify(current), placeholder: 'text, or JSON like 42, true or ["a"]', 'aria-label': 'Step ' + (i + 1) + '’s ' + field.name })
+      control.addEventListener('input', function () { step.input[field.name] = parseValue(control.value); changed(false) })
+    } else if (mode === 'step') {
+      control = el('div', { class: 'fromstep' })
+      var from = el('select', { class: 'select', 'aria-label': 'Which step ' + (i + 1) + '’s ' + field.name + ' comes from' })
+      for (var j = 1; j <= i; j++) {
+        var o = el('option', { value: String(j) }, 'step ' + j + ': ' + draft.spec.steps[j - 1].endpoint)
+        if (j === current.$ref.step) o.selected = true
+        from.appendChild(o)
+      }
+      var path = el('input', { class: 'input', value: current.$ref.path.join('.'), placeholder: 'id', 'aria-label': 'Where step ' + (i + 1) + '’s ' + field.name + ' is, in what that step returned' })
+      from.addEventListener('change', function () { current.$ref.step = Number(from.value); changed(false) })
+      path.addEventListener('input', function () { current.$ref.path = path.value.split('.').filter(Boolean).map(function (k) { return /^[0-9]+$/.test(k) ? Number(k) : k }); changed(false) })
+      add(control, from, path)
+    } else control = el('span', { class: 'muted', style: 'font-size:11.5px' }, 'fresh from the schema each run')
+    add(row, label, modeSel, control)
+    return row
+  }
+  function parseValue(text) {
+    var t = text.trim()
+    if (t === '') return ''
+    if (/^(-?[0-9]|true$|false$|null$|[[{"])/.test(t)) { try { return JSON.parse(t) } catch (e) {} }
+    return text
+  }
+  function moveStep(i, by) {
+    var steps = draft.spec.steps, j = i + by
+    var a = steps[i]; steps[i] = steps[j]; steps[j] = a
+    // References follow the steps they point to, and one that would point forward goes back to made up
+    var map = {}; map[i + 1] = j + 1; map[j + 1] = i + 1
+    steps.forEach(function (step, k) {
+      Object.keys(step.input || {}).forEach(function (f) {
+        var r = isRef(step.input[f])
+        if (!r) return
+        if (map[r.$ref.step]) r.$ref.step = map[r.$ref.step]
+        if (r.$ref.step > k) delete step.input[f]
+      })
+    })
+    changed(true)
+  }
+  function removeStep(i) {
+    draft.spec.steps.splice(i, 1)
+    draft.spec.steps.forEach(function (step, k) {
+      Object.keys(step.input || {}).forEach(function (f) {
+        var r = isRef(step.input[f])
+        if (!r) return
+        if (r.$ref.step === i + 1) delete step.input[f]
+        else if (r.$ref.step > i + 1) r.$ref.step--
+      })
+    })
+    changed(true)
+  }
+  function saveDraft(andRun) {
+    var spec = specToSave()
+    if (!spec.name) { draft.errors = 'Give the flow a name'; return changed(true) }
+    if (!spec.steps.length) { draft.errors = 'Add at least one step'; return changed(true) }
+    post('/flows', { spec: spec, replaces: draft.original }).then(function (r) {
+      draft.errors = ''
+      draft.original = r.saved
+      selected[r.saved] = true
+      return loadCatalog().then(function () {
+        toast('Saved ' + r.saved)
+        if (!andRun) return changed(true)
+        return post('/run', { flows: [r.saved], endpoints: [], numRuns: Number(numRuns.value) || undefined }).then(function () { go('check', r.saved) })
+      })
+    }, function (error) { draft.errors = error.message; changed(true) })
+  }
+
   var W = 232, H = 86, GX = 64, GY = 24
   function renderCheck(main, check) {
     main.textContent = ''
@@ -675,7 +1111,7 @@ td.warn { color: var(--denied); }
     main.appendChild(page)
     var crumbs = el('div', { class: 'crumbs' })
     var back = el('button', { class: 'btn ghost small', type: 'button' }, '‹ Overview')
-    back.onclick = function () { openName = null; sideDirty = true; schedule() }
+    back.onclick = function () { go('overview') }
     var t = totals(check)
     var facts = num(check.runs) + (check.runs === 1 ? ' run' : ' runs') + ' · ' + num(t.calls) + ' calls'
     add(crumbs, back, el('span', { class: 'title' }, check.name), el('span', { class: 'kind-chip' }, check.kind), statusChip(check.status), el('span', { class: 'facts' }, facts))
@@ -830,7 +1266,7 @@ td.warn { color: var(--denied); }
     queued = {}
     flows.concat(mode === 'chains' ? [] : endpoints).forEach(function (n) { queued[n] = true })
     post('/run', { flows: flows, endpoints: endpoints, mode: mode, numRuns: Number(numRuns.value) || undefined })
-      .then(function () { openName = null; sideDirty = true; toast('Started') }, function (error) { toast(error.message) })
+      .then(function () { if (pageName !== 'edit') go('overview'); toast('Started') }, function (error) { toast(error.message) })
   })
   document.getElementById('stop').addEventListener('click', function () { post('/stop').then(function () { toast('Stopping after the check that’s running') }, function (error) { toast(error.message) }) })
   document.getElementById('finish').addEventListener('click', function () {
@@ -842,16 +1278,21 @@ td.warn { color: var(--denied); }
   document.addEventListener('keydown', function (e) {
     var typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName)
     if (e.key === '/' && !typing) { e.preventDefault(); document.getElementById('q').focus() }
-    else if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else if (openName) { openName = null; sideDirty = true; schedule() } }
+    else if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else if (pageName !== 'overview' && pageName !== 'edit') go('overview') }
   })
 
-  fetch('/catalog').then(function (r) { return r.json() }).then(function (c) {
-    catalog = c
-    order.forEach(function (n) { checks[n].kind = kindOf(n) })
-    document.getElementById('q').placeholder = 'Search ' + (c.flows.length + c.endpoints.length) + ' checks'
-    sideDirty = true
-    schedule()
-  }).catch(function () { schedule() })
+  function loadCatalog() {
+    return fetch('/catalog').then(function (r) { return r.json() }).then(function (c) {
+      catalog = c
+      order.forEach(function (n) { checks[n].kind = kindOf(n) })
+      document.getElementById('q').placeholder = 'Search ' + (c.flows.length + c.endpoints.length) + ' checks'
+      // A link straight to a flow's editor arrives before the catalog does
+      if (pageName === 'edit' && draft && draft.wanted) { startEditing(draft.wanted); editorDirty = true }
+      sideDirty = true
+      schedule()
+    }).catch(function () { schedule() })
+  }
+  loadCatalog()
   var source = new EventSource('/events')
   source.onopen = function () { connected = true; schedule() }
   source.onerror = function () { connected = false; schedule() }

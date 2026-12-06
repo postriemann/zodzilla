@@ -394,6 +394,12 @@ describe('making flows in the page', () => {
     expect(catalog.flows.map((f: { name: string }) => f.name)).toEqual(['notes'])
   })
 
+  test('writes a flow made in the page as code', async () => {
+    live = await view({ checks: { endpoints: itemEndpoints() } })
+    const response = await send(live.url, await tokenOf(live.url), 'flows/code', { spec })
+    expect((await response.json()).code).toBe(zz.flowSpecToCode(spec))
+  })
+
   test('keeps flows made in the page in flowsFile, for next time', async () => {
     const file = `${(await import('node:os')).tmpdir()}/zodzilla-flows-${crypto.randomUUID()}.json`
     live = await view({ checks: { endpoints: itemEndpoints(), flowsFile: file } })
