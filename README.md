@@ -8,7 +8,7 @@ This is called fuzzing. You don't need to know anything about it to use zodzilla
 test('POST /orders', () => zz.checkRoute(app.fetch, { method: 'POST', path: '/orders', body: CreateOrder }))
 ```
 
-It works with Zod 4, any test runner, tRPC, and any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers. There's also `zz.check` for plain functions.
+It works with Zod 4, any test runner, tRPC, any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers, and Node servers like Express and Fastify. There's also `zz.check` for plain functions.
 
 ## What it finds
 
@@ -142,15 +142,50 @@ CheckFailure: POST /signup returned 500 for an invalid body, instead of rejectin
 
 `checkRoute` takes any function that gets a `Request` and returns a `Response`, or a promise of one.
 
-| Framework            | Pass                                                              |
-| -------------------- | ----------------------------------------------------------------- |
-| Hono                 | `app.fetch`                                                       |
-| Elysia               | `app.handle`                                                      |
-| Next.js (app router) | The `POST`, `PUT`, `PATCH` or `DELETE` exported from a `route.ts` |
-| tRPC                 | A caller, or the fetch adapter. See [tRPC](#trpc)                 |
-| Express, Fastify     | Not supported yet, as their handlers don't take a `Request`       |
+| Framework             | Pass                                                              |
+| --------------------- | ----------------------------------------------------------------- |
+| Hono                  | `app.fetch`                                                       |
+| Elysia                | `app.handle`                                                      |
+| Next.js (app router)  | The `POST`, `PUT`, `PATCH` or `DELETE` exported from a `route.ts` |
+| tRPC                  | A caller, or the fetch adapter. See [tRPC](#trpc)                 |
+| Express               | `(await zz.serve(app)).handler`. See below                        |
+| Fastify               | `(await zz.serve(app.server)).handler`, after `app.ready()`       |
+| Any other Node server | Its request listener or `http.Server`, through `zz.serve`         |
 
 Next.js handlers that use `cookies()` or `headers()` from `next/headers` need Next's request context, so they won't run here.
+
+Express and Fastify handlers take Node's own request and response objects rather than a `Request`, so `zz.serve` starts your app on a free port and gives you a handler that sends each request to it:
+
+```ts
+import { afterAll, test } from 'vitest'
+import { zz } from 'zodzilla'
+import { app, CreateOrder } from './app'
+
+const server = await zz.serve(app) // for Fastify: await app.ready(), then zz.serve(app.server)
+afterAll(() => server.close())
+
+test('POST /orders', () => zz.checkRoute(server.handler, { method: 'POST', path: '/orders', body: CreateOrder }))
+```
+
+Your app runs in the same process, so zodzilla still catches what it logs. But neither framework logs a crash by default under Vitest: Express stays quiet when `NODE_ENV` is `test`, which Vitest sets, and Fastify only logs if you give it a logger. Log errors in an error handler, and reports can show the line that crashed:
+
+```ts
+// Express, after your routes
+app.use((err, req, res, next) => {
+  if (!err.status || err.status >= 500) console.error(err)
+  res.status(err.status ?? 500).json({ error: 'something went wrong' })
+})
+
+// Fastify
+app.setErrorHandler((error, request, reply) => {
+  if (!error.statusCode || error.statusCode >= 500) console.error(error)
+  return reply.status(error.statusCode ?? 500).send({ error: 'something went wrong' })
+})
+```
+
+Errors with a status of their own, like broken JSON, keep it, so they still get a 400.
+
+Fastify also turns away JSON with a `__proto__` key with a 400, since that key is how prototype poisoning attacks get in. zodzilla sometimes adds one as an extra field, and counts turning it away as fine.
 
 There's a small working app for each, with tests, in [examples](examples).
 
@@ -468,6 +503,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says |
 | `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`     |
 | `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                            |
+| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`            |
 | `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                            |
 | `fc`                              | fast-check                                                                                |
 

@@ -197,7 +197,10 @@ export async function checkRoute<S extends Schema>(
       const reply = await send(text)
       if ('error' in reply) throw new Verdict(`${subject} threw on a valid body`, { thrown: reply.error })
       const logged = { thrown: reply.logged, thrownBy: 'Logged while handling it' }
-      if (reply.status >= 400 && !allowStatus.includes(reply.status)) {
+      // Fastify, for one, turns away JSON with a __proto__ key, which prototype poisoning relies on. That's a
+      // fair answer, even though the schema accepts the rest of the body
+      const poisonous = rejectStatus.includes(reply.status) && /"__proto__":/.test(text)
+      if (reply.status >= 400 && !allowStatus.includes(reply.status) && !poisonous) {
         throw new Verdict(`${subject} returned ${reply.status} for a valid body`, {
           notes: replyNotes(reply),
           ...logged,
