@@ -365,6 +365,26 @@ describe('shrinking and replay', () => {
     expect(plan.steps[0]!.input).toEqual({ name: '' })
   })
 
+  test('simplifying keeps to plans that fail the same way, not ones a missing step breaks some other way', async () => {
+    const shared = new Set<string>()
+    const Id = z.object({ id: z.uuid() })
+    const create = zz.endpoint('items.create', z.object({}), () => ({ id: crypto.randomUUID() }))
+    const share = zz.endpoint('items.share', Id, (input) => void shared.add(input.id))
+    const open = zz.endpoint('items.open', Id, (input) => {
+      if (!shared.has(input.id)) throw new HttpError(403)
+      throw new TypeError('planted')
+    })
+    const flow = zz.flow('open a shared item', ({ step }) => {
+      const item = step(create)
+      step(share, { id: item.id })
+      step(open, { id: item.id }, { expect: 'success' })
+    })
+    const error = await failure(zz.checkFlow(flow))
+    // Without step 2, step 3 would be denied, which isn't the failure that was found
+    expect(error.message).toMatch(/^open a shared item step 3 \(items\.open\) crashed on valid input\n/)
+    expect((error.input as zz.FlowPlan).steps.map((s) => s.step)).toEqual([1, 2, 3])
+  })
+
   test('the replay token reruns the whole plan', async () => {
     const flow = lockingApp()
     const error = await failure(zz.checkFlow(flow))

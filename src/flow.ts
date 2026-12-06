@@ -931,6 +931,8 @@ async function checkWith(
     maxShrinks: options.maxShrinks,
     maxFailures: maxFailuresFrom(options.maxFailures),
     deadline: options.budgetMs === undefined ? undefined : Date.now() + options.budgetMs,
+    // Taking a step out can make a later one fail some other way, like a step that needed it coming back not found
+    sameFailure: true,
   }
   const found = new Failures(settings)
   const stats: StepStats[] = flow.steps.map((step, i) => ({

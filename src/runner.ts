@@ -267,6 +267,11 @@ export interface Settings {
   deadline?: number | undefined
   /** The `rerun just this` line for a replay token. Default: the replay option */
   rerun?: ((token: string) => string) | undefined
+  /**
+   * Simplifying only takes inputs that fail the way the first one did, even when not collecting. For runs of
+   * calls, where taking a call out can make a later one fail some other way
+   */
+  sameFailure?: boolean
 }
 
 /** maxFailures from the options, checked */
@@ -307,6 +312,7 @@ export async function runPass<T>(
   const { replay, numRuns, maxShrinks = MAX_SHRINKS, deadline } = settings
   if ((replay && replay.pass !== pass) || found.full) return { runs: 0, interrupted: false }
   const { collecting } = found
+  const keepKind = collecting || settings.sameFailure === true
   let seed = settings.seed
   // Runs up to this one have been seen in an earlier round, and either passed or failed in a known way
   let seen = 0
@@ -324,7 +330,7 @@ export async function runPass<T>(
       try {
         await property(value)
       } catch (error) {
-        if (collecting && error instanceof Verdict) {
+        if (keepKind && error instanceof Verdict) {
           const its = signatureOf(pass, error)
           if (tries === undefined) {
             const count = known.get(its)
