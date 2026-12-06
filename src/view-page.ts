@@ -66,16 +66,18 @@ nav { background: var(--panel); border-right: 1px solid var(--line); display: gr
 .chips { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; }
 .chip { border: 1px solid var(--line-2); background: none; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
 .chip[aria-pressed="true"] { color: var(--text); border-color: var(--accent-2); background: rgba(76,144,240,.12); }
-.chip .n { font-family: var(--mono); margin-left: 4px; opacity: .8; }
+.chip .n { font-family: var(--mono); opacity: .8; }
 .selbar { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
 .selbar .count { margin-right: auto; }
 .selbar .count b { color: var(--text); }
 .list { overflow: auto; min-height: 0; padding-bottom: 8px; }
 .section { padding: 10px 12px 4px; font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; }
-.group { display: flex; align-items: center; gap: 7px; padding: 5px 10px 5px 8px; cursor: pointer; user-select: none; }
+.group { display: flex; align-items: center; gap: 7px; padding: 0 10px 0 12px; user-select: none; }
 .group:hover { background: var(--panel-2); }
+.group .toggle { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; background: none; border: 0; padding: 5px 0; cursor: pointer; text-align: left; color: inherit; }
 .chev { width: 14px; color: var(--faint); font-size: 10px; text-align: center; transition: transform .15s; flex: none; }
 .group.open .chev { transform: rotate(90deg); }
+.group .chev { order: -1; }
 .group .name { font: 600 12px var(--mono); }
 .group .meta { margin-left: auto; display: flex; gap: 8px; font: 11px var(--mono); color: var(--muted); align-items: center; }
 .bad { color: var(--crash); }
@@ -272,7 +274,7 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
 </header>
 <div class="app no-side" id="app">
   <nav aria-label="Checks">
-    <div class="search"><input id="q" type="search" placeholder="Search checks" aria-label="Search checks" autocomplete="off"><kbd>/</kbd></div>
+    <div class="search"><input id="q" type="search" placeholder="Search checks" aria-label="Search checks" autocomplete="off"><kbd aria-hidden="true">/</kbd></div>
     <div class="chips" id="chips"></div>
     <div class="list" id="list"></div>
     <div class="controls">
@@ -345,7 +347,7 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
   function handle(event) {
     if (event.type === 'job') {
       job = event
-      if (event.state === 'running' && event.total === 1 && pageName !== 'edit') { pageName = 'check'; openName = event.check }
+      if (event.state === 'running' && event.total === 1 && pageName !== 'edit' && pageName !== 'failures') { pageName = 'check'; openName = event.check }
       sideDirty = true
       return schedule()
     }
@@ -509,7 +511,7 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
     chips.textContent = ''
     ;[['all', 'All'], ['failed', 'Failed'], ['passed', 'Passed'], ['not-run', 'Not run']].forEach(function (c) {
       if (c[0] !== 'all' && !counts[c[0]] && filter !== c[0]) return
-      var b = add(el('button', { class: 'chip', type: 'button', 'aria-pressed': String(filter === c[0]) }, c[1]), el('span', { class: 'n' }, String(counts[c[0]])))
+      var b = add(el('button', { class: 'chip', type: 'button', 'aria-pressed': String(filter === c[0]) }, c[1]), document.createTextNode(' '), el('span', { class: 'n' }, String(counts[c[0]])))
       b.onclick = function () { filter = c[0]; sideDirty = true; schedule() }
       chips.appendChild(b)
     })
@@ -546,7 +548,8 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
         var failed = members.filter(function (i) { return statusOf(i.name) === 'failed' }).length
         var passed = members.filter(function (i) { return statusOf(i.name) === 'passed' }).length
         var picked = members.filter(function (i) { return selected[i.name] }).length
-        var head = el('div', { class: 'group' + (open ? ' open' : ''), role: 'button', 'aria-expanded': String(open), tabindex: '0' })
+        var head = el('div', { class: 'group' + (open ? ' open' : '') })
+        var toggle = el('button', { class: 'toggle', type: 'button', 'aria-expanded': String(open), 'aria-label': name + ', ' + members.length + (members.length === 1 ? ' endpoint' : ' endpoints') + (failed ? ', ' + failed + ' failed' : '') })
         var box = el('input', { type: 'checkbox', 'aria-label': 'Select every endpoint in ' + name })
         box.checked = picked === members.length
         box.indeterminate = picked > 0 && picked < members.length
@@ -555,9 +558,9 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
         if (failed) meta.appendChild(el('span', { class: 'bad' }, failed + ' failed'))
         if (passed) meta.appendChild(el('span', { class: 'good' }, passed + ' passed'))
         meta.appendChild(el('span', {}, String(members.length)))
-        add(head, el('span', { class: 'chev' }, '▶'), box, el('span', { class: 'name' }, name), meta)
-        head.onclick = function () { expanded[name] = !open; sideDirty = true; schedule() }
-        head.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); head.onclick() } }
+        add(toggle, el('span', { class: 'chev', 'aria-hidden': 'true' }, '▶'), el('span', { class: 'name' }, name), meta)
+        add(head, box, toggle)
+        toggle.onclick = function () { expanded[name] = !open; sideDirty = true; schedule() }
         list.appendChild(head)
         if (open) members.forEach(function (i) { list.appendChild(row(i, 'endpoint')) })
       })
@@ -754,7 +757,7 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
     page.appendChild(add(el('div', { class: 'results' }), table))
   }
   function neverSucceeded(check, t) { return check.status !== 'running' && t.calls > 0 && !t.success && !check.failures.length }
-  function rank(check) { return { failed: 0, running: 1, passed: 2 }[check.status] || 3 }
+  function rank(check) { var r = { failed: 0, running: 1, passed: 2 }[check.status]; return r === undefined ? 3 : r }
   function statusChip(status) {
     var colour = { passed: 'var(--success)', failed: 'var(--crash)', running: 'var(--running)' }[status] || 'var(--muted)'
     return add(el('span', { class: 'status', style: 'color:' + colour }), el('span', { class: 'dot ' + status }), document.createTextNode(status.toUpperCase()))
@@ -891,7 +894,22 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
       }),
     }
   }
-  function changed(structural) { if (structural) { editorDirty = true; schedule() } previewSoon() }
+  // A change to the flow's shape redraws the editor straight away, so nothing acts on controls about to go, and
+  // puts focus back where it was
+  function changed(structural) {
+    if (structural) {
+      var active = document.activeElement
+      var key = active && (active.id || active.getAttribute('aria-label'))
+      var range = active && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null
+      editorDirty = true
+      render()
+      if (key) {
+        var again = document.getElementById(key) || document.querySelector('[aria-label="' + key.replace(/"/g, '') + '"]')
+        if (again) { again.focus(); if (range && typeof again.setSelectionRange === 'function') try { again.setSelectionRange(range[0], range[1]) } catch (e) {} }
+      }
+    }
+    previewSoon()
+  }
   var previewTimer = null
   function previewSoon() { clearTimeout(previewTimer); previewTimer = setTimeout(renderPreview, 250) }
   function renderPreview() {
@@ -933,7 +951,7 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
     draft.spec.steps.forEach(function (step, i) { left.appendChild(stepCard(step, i, actors)) })
     // Adding a step: pick its endpoint from a searchable list
     var add1 = el('div', { class: 'addstep' })
-    var pick = el('input', { class: 'input', list: 'endpoint-list', placeholder: draft.spec.steps.length ? 'Add a step: search endpoints' : 'First step: search endpoints, like projects.create', 'aria-label': 'Endpoint for a new step' })
+    var pick = el('input', { class: 'input', list: 'endpoint-list', placeholder: draft.spec.steps.length ? 'Add a step: search endpoints' : 'First step: search endpoints, like projects.create', 'aria-label': 'Endpoint for a new step', value: draft.pending || '' })
     var listEl = el('datalist', { id: 'endpoint-list' })
     catalog.endpoints.forEach(function (e) { listEl.appendChild(el('option', { value: e.name })) })
     var addBtn = el('button', { class: 'btn', type: 'button' }, 'Add step')
@@ -941,15 +959,20 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
       var value = pick.value.trim()
       if (!endpointInfo(value)) { toast(value ? 'No endpoint called ' + value : 'Pick an endpoint first'); return }
       var index = draft.spec.steps.length
-      draft.spec.steps.push({ endpoint: value, as: actors[0], expect: 'any', input: defaultsFor(index, value) })
+      draft.spec.steps.push({ endpoint: value, as: (catalog.actors || ['anyone'])[0], expect: 'any', input: defaultsFor(index, value) })
       pick.value = ''
+      draft.pending = ''
       changed(true)
-      setTimeout(function () { var next = document.querySelector('.addstep input'); if (next) next.focus() }, 0)
+      var next = document.querySelector('.addstep input')
+      if (next) next.focus()
     }
     addBtn.onclick = addStep
     pick.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addStep() } })
     // Picking from the list adds the step straight away; typing waits for Enter
-    pick.addEventListener('input', function (e) { if ((!e.inputType || e.inputType === 'insertReplacementText') && endpointInfo(pick.value.trim())) addStep() })
+    pick.addEventListener('input', function (e) {
+      draft.pending = pick.value
+      if (e.inputType === 'insertReplacementText' && endpointInfo(pick.value.trim())) addStep()
+    })
     add(add1, pick, addBtn, listEl)
     left.appendChild(add1)
     if (draft.errors) left.appendChild(el('div', { class: 'errors', role: 'alert' }, draft.errors))
@@ -1024,7 +1047,7 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
   }
   function fieldRow(step, i, field) {
     var row = el('div', { class: 'frow' })
-    var label = add(el('div', { style: 'min-width:0' }), add(el('span', { class: 'fname', title: field.name }, field.name), field.idLike ? el('span', { class: 'idtag' }, 'id') : null), el('span', { class: 'ftype', title: field.type }, field.type + (field.optional ? ', optional' : '')))
+    var label = add(el('div', { style: 'min-width:0' }), add(el('span', { class: 'fname', title: field.name }, field.name), field.idLike ? el('span', { class: 'idtag', 'aria-hidden': 'true', title: 'Holds an id' }, 'id') : null), el('span', { class: 'ftype', title: field.type }, field.type + (field.optional ? ', optional' : '')))
     var current = step.input[field.name]
     var mode = current === undefined ? 'made-up' : isRef(current) ? 'step' : 'value'
     var modeSel = el('select', { class: 'select', 'aria-label': 'Where step ' + (i + 1) + '’s ' + field.name + ' comes from' })
@@ -1265,8 +1288,10 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
     var endpoints = catalog.endpoints.filter(function (e) { return selected[e.name] }).map(function (e) { return e.name })
     queued = {}
     flows.concat(mode === 'chains' ? [] : endpoints).forEach(function (n) { queued[n] = true })
+    // One check opens as it runs; several fill in the overview
+    var names = flows.concat(mode === 'chains' ? (endpoints.length ? ['chains of ' + endpoints.length + (endpoints.length === 1 ? ' endpoint' : ' endpoints')] : []) : endpoints)
     post('/run', { flows: flows, endpoints: endpoints, mode: mode, numRuns: Number(numRuns.value) || undefined })
-      .then(function () { if (pageName !== 'edit') go('overview'); toast('Started') }, function (error) { toast(error.message) })
+      .then(function () { go(names.length === 1 ? 'check' : 'overview', names[0]); toast('Started') }, function (error) { toast(error.message) })
   })
   document.getElementById('stop').addEventListener('click', function () { post('/stop').then(function () { toast('Stopping after the check that’s running') }, function (error) { toast(error.message) }) })
   document.getElementById('finish').addEventListener('click', function () {
@@ -1288,6 +1313,8 @@ pre.code { margin: 0; padding: 12px; font: 11.5px/1.55 var(--mono); color: #c6cc
       document.getElementById('q').placeholder = 'Search ' + (c.flows.length + c.endpoints.length) + ' checks'
       // A link straight to a flow's editor arrives before the catalog does
       if (pageName === 'edit' && draft && draft.wanted) { startEditing(draft.wanted); editorDirty = true }
+      // As does a step added before it, which can't know the actors yet
+      if (draft) draft.spec.steps.forEach(function (step) { if (c.actors && c.actors.indexOf(step.as) === -1) { step.as = c.actors[0]; editorDirty = true } })
       sideDirty = true
       schedule()
     }).catch(function () { schedule() })

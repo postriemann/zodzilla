@@ -97,6 +97,12 @@ export type Ref<T = unknown> = unknown extends T
       ? { readonly [K in KeysOf<T>]-?: Ref<NonNullable<At<T, K>>> } & RefTo<T>
       : RefTo<T>
 
+/** What step() returns: a reference typed from what the endpoint returns, or untyped when it doesn't say */
+export type StepRef<O> = unknown extends O
+  ? // oxlint-disable-next-line no-explicit-any
+    any
+  : Ref<NonNullable<Awaited<O>>>
+
 /** Part of a step's input: any field can be left out, given as it is, a reference, or zz.gen(arbitrary) */
 export type Given<T> = unknown extends T
   ? // oxlint-disable-next-line no-explicit-any
@@ -136,7 +142,7 @@ export interface FlowBuilder {
     endpoint: TypedEndpoint<S, O>,
     given?: Given<core.input<S>>,
     options?: FlowStepOptions,
-  ): Ref<NonNullable<Awaited<O>>>
+  ): StepRef<O>
 }
 
 /** A journey through an app: steps, each a call to an endpoint, where later ones can use what earlier ones gave */

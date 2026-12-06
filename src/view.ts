@@ -297,7 +297,10 @@ export async function view({
   const close = async () => {
     for (const client of clients) client.end()
     clients.clear()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    // A page's event stream reconnects by itself, and would otherwise hold the server open
+    const closing = new Promise<void>((resolve) => server.close(() => resolve()))
+    server.closeAllConnections()
+    await closing
     resolveClosed()
   }
   return { url: `http://${host.includes(':') ? `[${host}]` : host}:${bound}/`, onEvent: publish, close, closed }

@@ -166,6 +166,17 @@ describe('explicit flows', () => {
     expect(error.message).toMatch(/\n\nThrown by projects\.rename: TypeError: /)
   })
 
+  test("an endpoint that doesn't say what it returns, like one from an adapter, gives untyped references", async () => {
+    const untyped: zz.Endpoint = { name: 'things.make', input: z.object({}), call: () => ({ thing: { id: 'x' } }) }
+    const take = zz.endpoint('things.take', z.object({ id: z.string() }), (input) => input.id)
+    const flow = zz.flow('untyped', ({ step }) => {
+      const made = step(untyped, {})
+      step(take, { id: made.thing.id }, { expect: 'success' })
+    })
+    const stats = await zz.checkFlow(flow, { numRuns: 3 })
+    expect(stats.steps[1]!.outcomes.success).toBe(3)
+  })
+
   test('fixed fields that break the schema get an error naming the step', async () => {
     const Range = z.object({ from: z.int(), to: z.int() }).refine((r) => r.from < r.to)
     const pick = zz.endpoint('range.pick', Range, () => 'ok')
