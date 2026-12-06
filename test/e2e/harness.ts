@@ -29,8 +29,15 @@ export async function open(
   browser: Browser,
   url: string,
   viewport = { width: 1440, height: 900 },
+  colorScheme: 'dark' | 'light' = 'dark',
 ): Promise<{ page: Page; context: BrowserContext; errors: string[] }> {
-  const context = await browser.newContext({ viewport, permissions: ['clipboard-read', 'clipboard-write'] })
+  const context = await browser.newContext({
+    viewport,
+    colorScheme,
+    permissions: ['clipboard-read', 'clipboard-write'],
+  })
+  // The page shows ⌘ or Ctrl by platform; a Mac's, everywhere, keeps snapshots the same on every machine
+  await context.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
   const page = await context.newPage()
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
@@ -214,6 +221,50 @@ export function scriptedEvents(): (
     report,
     replay: 'flow:42:0:0*3',
     plan: { format: 'zodzilla-flow-plan', version: 1, flow: 'read a renamed item', steps: [] },
+    error: {
+      name: 'TypeError',
+      message: 'Cannot read properties of undefined (reading "…")',
+      frame: 'at get (src/items.ts:41:22)',
+    },
+    trace: [
+      {
+        step: 1,
+        endpoint: 'items.create',
+        as: 'owner',
+        expect: 'any',
+        kind: 'success',
+        sent: { name: '' },
+        got: { id: id(8) },
+        ms: 5,
+        madeUp: ['name'],
+        failed: false,
+      },
+      {
+        step: 2,
+        endpoint: 'items.update',
+        as: 'owner',
+        expect: 'any',
+        kind: 'success',
+        sent: { id: id(8), name: '' },
+        got: { id: id(8) },
+        ms: 4,
+        madeUp: ['name'],
+        pooled: [{ field: 'id', step: 1 }],
+        failed: false,
+      },
+      {
+        step: 3,
+        endpoint: 'items.get',
+        as: 'guest',
+        expect: 'success',
+        kind: 'crash',
+        sent: { id: id(8) },
+        got: { error: "TypeError: Cannot read properties of undefined (reading 'trim')" },
+        ms: 3,
+        madeUp: [],
+        failed: true,
+      },
+    ],
   })
   events.push({ type: 'done', flow: 'read a renamed item', passed: false, runs: 1 })
   events.push({ type: 'job', state: 'idle' })

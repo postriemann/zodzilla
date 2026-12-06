@@ -905,12 +905,13 @@ const records = await zz.runPlan(plan, async (step, input) => {
 
 ### Watching flows live
 
-`zodzilla/view` starts a page that shows checks as they run:
+`zodzilla/view` starts a page that shows checks as they run, and lets you pick and run them:
 
-- **An overview** of every check run: how many passed and failed, each failure, and a table of results.
-- **A page for each check:** its steps as a graph, each card with how its calls were sorted and their p95 time, lit up as calls reach it; an inspector for the step you click, with its times as a histogram and its latest calls, with what each sent and got back; and every call, latest first.
-- **Each failure in full:** the report, as the test runner would show it, with buttons to copy it, its replay token, and the simplified plan that fails. Calls made while simplifying a failure are counted apart, so they don't swamp the rest.
-- **A hint** when a check's calls never succeeded, like an endpoint whose every call stopped at "not found", with what to try instead.
+- **An overview** of every check run: how many passed and failed, how many calls got past "not found", each problem found, and a table of results you can sort, with each check's mix of outcomes.
+- **Failures, grouped:** the same error from the same place is one problem, wherever it turned up. Each opens to a **trace** of the smallest run that fails: every step, with what it sent and got back as JSON to unfold, which fields were made up or taken from an earlier step, and the error with its causes and the line that threw. **Copy for agent** gives the whole failure as markdown, with the report, the trace, how to rerun it and the plan to pin; **Copy as test** writes a test that pins the run; **Copy replay command** gives the `ZODZILLA_REPLAY=…` line to rerun just it; and **Rerun** runs the check again.
+- **A page for each check:** its steps as a graph, each card with how its calls were sorted and their p95, an inspector for the step you click, with its times as a histogram, and every call, which you can filter by how it was sorted and open to see what it sent and got back. **Run again** reruns it. Calls made while simplifying a failure are counted apart, so they don't swamp the rest, and a check whose calls never succeeded says why.
+- **Everything from the keyboard.** <kbd>⌘K</kbd> (<kbd>Ctrl K</kbd> elsewhere) finds any check or action, to open or run; <kbd>/</kbd> filters the checks; <kbd>r</kbd> runs what's picked; <kbd>n</kbd> starts a flow; <kbd>g</kbd> <kbd>o</kbd> and <kbd>g</kbd> <kbd>f</kbd> go to the overview and the failures; <kbd>j</kbd> and <kbd>k</kbd> move through a list; and <kbd>?</kbd> lists them all.
+- **Light and dark,** following the system unless you choose. The tab's title shows what's running and how many failures there are, and what you picked, how, and the theme are kept for next time.
 
 ```ts
 import { view } from 'zodzilla/view'

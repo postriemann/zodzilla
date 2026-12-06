@@ -23,7 +23,7 @@ afterEach(async () => {
 })
 
 /** A view with a fixed catalog, fed the scripted events, and a page on it */
-async function scripted(hash = '', { events = true } = {}): Promise<Page> {
+async function scripted(hash = '', { events = true, colorScheme = 'dark' as 'dark' | 'light' } = {}): Promise<Page> {
   const endpoints = itemsApp()
   live = await view({
     checks: {
@@ -33,7 +33,7 @@ async function scripted(hash = '', { events = true } = {}): Promise<Page> {
     },
   })
   if (events) for (const event of scriptedEvents()) live.onEvent(event as never)
-  const opened = await open(browser, `${live.url}${hash}`)
+  const opened = await open(browser, `${live.url}${hash}`, undefined, colorScheme)
   errors = opened.errors
   await settle(opened.page)
   return opened.page
@@ -45,15 +45,15 @@ describe('the page, page by page', () => {
   test('before anything has run', async () => {
     const page = await scripted('', { events: false })
     expect(await structure(page, 'main')).toMatchSnapshot()
-    expect(await structure(page, 'nav')).toMatchSnapshot()
+    expect(await structure(page, 'aside.side')).toMatchSnapshot()
     await matchScreenshot(page, 'empty')
   })
 
   test('the overview, after three checks', async () => {
     const page = await scripted()
-    expect(await structure(page, 'header')).toMatchSnapshot()
+    expect(await structure(page, '.topbar')).toMatchSnapshot()
     expect(await structure(page, 'main')).toMatchSnapshot()
-    expect(await structure(page, 'nav')).toMatchSnapshot()
+    expect(await structure(page, 'aside.side')).toMatchSnapshot()
     await matchScreenshot(page, 'overview')
   })
 
@@ -72,6 +72,26 @@ describe('the page, page by page', () => {
     const page = await scripted('#failures')
     expect(await structure(page, 'main')).toMatchSnapshot()
     await matchScreenshot(page, 'failures')
+  })
+
+  test('a failure, with its trace opened at the failing step', async () => {
+    const page = await scripted('#failures/read%20a%20renamed%20item%230')
+    expect(await structure(page, '.split')).toMatchSnapshot()
+    await matchScreenshot(page, 'failure')
+  })
+
+  test('the overview, in the light theme', async () => {
+    const page = await scripted('', { colorScheme: 'light' })
+    await matchScreenshot(page, 'overview-light')
+  })
+
+  test('the command palette', async () => {
+    const page = await scripted()
+    await page.keyboard.press('Meta+k')
+    await page.keyboard.type('item')
+    await settle(page)
+    expect(await structure(page, '.palette')).toMatchSnapshot()
+    await matchScreenshot(page, 'palette')
   })
 
   test('the flow editor, with a flow being made', async () => {

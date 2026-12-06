@@ -2,14 +2,18 @@
 
 exports[`the page, page by page > a check that passed 1`] = `
 "- main:
-  - button "‹ Overview"
-  - text: make then read flow PASSED 4 runs · 8 calls
+  - heading "make then read" [level=1]
+  - text: PASSED flow 4 runs · 8 calls
+  - button "Run again"
   - button "Export JSON"
-  - text: Steps, linked by what each refers to Click a step to inspect it
+  - text: Steps, linked by what each refers to click a step to inspect it
   - img "Steps of make then read":
     - button "Step 1, items.create": STEP 01 ANY items.create as owner · 4 calls · p95 14 ms
     - button "Step 2, items.get": STEP 02 EXPECT SUCCESS items.get as owner · 4 calls · p95 6.0 ms
   - text: success denied not-found invalid refused crash skipped Calls, latest first 8 in all
+  - group "Show calls that were":
+    - button "All 8" [pressed]
+    - button "success 8"
   - table:
     - rowgroup:
       - row "Run Step Endpoint As Result ms Sent":
@@ -85,27 +89,66 @@ exports[`the page, page by page > a check that passed 1`] = `
         - cell "OK"
         - cell "11"
         - 'cell "{\\"name\\":\\"item 1\\"}"'
-  - complementary:
+  - complementary "Step 1":
     - text: Step 1
     - heading "items.create" [level=3]
     - text: as owner · expects any 4 Calls 100% Success 0 Crashes 13 p50 ms 14 p95 ms 14 p99 ms
     - heading "Times" [level=4]
     - img: 0 ms 14 ms
     - heading "How its calls were sorted" [level=4]
-    - text: success 4 denied 0 not-found 0 invalid 0 refused 0 crash 0 skipped 0
-    - heading "Latest calls" [level=4]
-    - text: "OK · 14 ms · run 4 → {\\"name\\":\\"item 4\\"} ← {\\"id\\":\\"00000000-0000-4000-8000-000000000004\\"} OK · 13 ms · run 3 → {\\"name\\":\\"item 3\\"} ← {\\"id\\":\\"00000000-0000-4000-8000-000000000003\\"} OK · 12 ms · run 2 → {\\"name\\":\\"item 2\\"} ← {\\"id\\":\\"00000000-0000-4000-8000-000000000002\\"} OK · 11 ms · run 1 → {\\"name\\":\\"item 1\\"} ← {\\"id\\":\\"00000000-0000-4000-8000-000000000001\\"}""
+    - text: success 4 denied 0 not-found 0 invalid 0 refused 0 crash 0 skipped 0"
+`;
+
+exports[`the page, page by page > a failure, with its trace opened at the failing step 1`] = `
+"- 'button "Crash read a renamed item · step 3 TypeError: Cannot read properties of undefined (reading ''trim'') read a renamed item step 3 (items.get as guest) crashed on valid input"'
+- text: Crash found once read a renamed item step 3 (items.get as guest) crashed on valid input
+- term: Check
+- definition:
+  - button "read a renamed item"
+- term: Step
+- definition: 3, items.get
+- term: As
+- definition: guest
+- term: Expects
+- definition: success
+- term: Replay
+- definition: flow:42:0:0*3
+- button "Copy for agent"
+- button "Copy as test"
+- button "Copy replay command"
+- button "Copy replay"
+- button "Copy plan"
+- button "Rerun"
+- button "Export JSON"
+- button "Copy report"
+- text: Trace the smallest run that fails, step by step
+- group: ✓ 01 items.create as owner OK 5.0 ms
+- group: ✓ 02 items.update as owner OK 4.0 ms
+- group:
+  - text: "! 03 items.get as guest, expects success CRASH 3.0 ms"
+  - heading "Sent" [level=4]
+  - group: "▸ { 1 field } \\"id\\": \\"00000000-0000-4000-8000-000000000008\\""
+  - button "Copy what step 3 sent": Copy
+  - heading "Got back" [level=4]
+  - group: "▸ { 1 field } \\"error\\": \\"TypeError: Cannot read properties of undefined (reading 'trim')\\""
+  - button "Copy what step 3 got back": Copy
+- text: "Thrown by items.get: TypeError: Cannot read properties of undefined (reading 'trim') at get (src/items.ts:41:22)"
+- group: Report, as the test runner shows it"
 `;
 
 exports[`the page, page by page > an endpoint whose calls never succeeded 1`] = `
 "- main:
-  - button "‹ Overview"
-  - text: items.get endpoint PASSED 3 runs · 3 calls
+  - heading "items.get" [level=1]
+  - text: PASSED endpoint 3 runs · 3 calls
+  - button "Run again"
   - button "Export JSON"
-  - text: "No call succeeded. Every call came back not found, so the code after the lookup never ran. Endpoints that take ids rarely get past that on their own: try them as chains, or in a flow that makes what they need first. Steps, linked by what each refers to Click a step to inspect it"
+  - text: "No call succeeded. Every call came back not found, so the code after the lookup never ran. Endpoints that take ids rarely get past that on their own: try them as chains, or in a flow that makes what they need first. Steps, linked by what each refers to click a step to inspect it"
   - img "Steps of items.get":
     - button "Step 1, items.get": STEP 01 ANY items.get as owner · 3 calls · p95 5.0 ms
   - text: success denied not-found invalid refused crash skipped Calls, latest first 3 in all
+  - group "Show calls that were":
+    - button "All 3" [pressed]
+    - button "not-found 3"
   - table:
     - rowgroup:
       - row "Run Step Endpoint As Result ms Sent":
@@ -141,36 +184,40 @@ exports[`the page, page by page > an endpoint whose calls never succeeded 1`] = 
         - cell "NOT FOUND"
         - cell "3.0"
         - 'cell "{\\"id\\":\\"00000000-0000-4000-8000-000000000091\\"}"'
-  - complementary:
+  - complementary "Step 1":
     - text: Step 1
     - heading "items.get" [level=3]
     - text: as owner · expects any 3 Calls 0% Success 0 Crashes 4.0 p50 ms 5.0 p95 ms 5.0 p99 ms
     - heading "Times" [level=4]
     - img: 0 ms 5.0 ms
     - heading "How its calls were sorted" [level=4]
-    - text: success 0 denied 0 not-found 3 invalid 0 refused 0 crash 0 skipped 0
-    - heading "Latest calls" [level=4]
-    - text: "NOT FOUND · 5.0 ms · run 3 · bad input invalid → {\\"id\\":\\"00000000-0000-4000-8000-000000000093\\"} ← Error: Not found NOT FOUND · 4.0 ms · run 2 · bad input invalid → {\\"id\\":\\"00000000-0000-4000-8000-000000000092\\"} ← Error: Not found NOT FOUND · 3.0 ms · run 1 · bad input invalid → {\\"id\\":\\"00000000-0000-4000-8000-000000000091\\"} ← Error: Not found""
+    - text: success 0 denied 0 not-found 3 invalid 0 refused 0 crash 0 skipped 0"
 `;
 
 exports[`the page, page by page > before anything has run 1`] = `
 "- main:
   - heading "Pick what to check" [level=1]
-  - paragraph: zodzilla makes up inputs from your schemas, calls your app with them as each actor, and simplifies whatever breaks down to the smallest case.
-  - text: "1"
+  - text: zodzilla makes up inputs from your schemas, calls your app with them as each actor, and simplifies whatever breaks down to the smallest case. 1
   - heading "Pick" [level=3]
-  - paragraph: Tick flows or endpoints on the left. Search with /, or tick a whole group.
+  - paragraph: Tick flows or endpoints on the left, or a whole group. / filters them.
   - text: "2"
-  - heading "Choose how" [level=3]
-  - paragraph: Endpoints run one at a time, or together as chains that pass ids between calls.
+  - heading "Run" [level=3]
+  - paragraph: Press Run, or ⌘K to find and run anything. Endpoints run one at a time, or together as chains.
   - text: "3"
-  - heading "Run, then read" [level=3]
-  - paragraph: "Each check gets a page: its steps as a graph, every call, and any failure in full, to copy or export.""
+  - heading "Read" [level=3]
+  - paragraph: Each failure comes simplified, with the trace of every step and a replay. Copy it for an agent, or as a test."
 `;
 
 exports[`the page, page by page > before anything has run 2`] = `
-"- navigation "Checks":
-  - searchbox "Search checks"
+"- complementary "Navigation and checks":
+  - text: zodzilla live
+  - button "Search or run… ⌘K"
+  - navigation "Pages":
+    - button "Overview"
+    - button "Failures 0"
+    - button "New flow"
+  - text: Checks 6
+  - searchbox "Filter checks"
   - button "All 6" [pressed]
   - button "Not run 6"
   - text: 0 selected
@@ -205,12 +252,25 @@ exports[`the page, page by page > before anything has run 2`] = `
   - button "Finish the session""
 `;
 
+exports[`the page, page by page > the command palette 1`] = `
+"- dialog "Search or run":
+  - combobox "Search checks and actions" [expanded]: item
+  - listbox:
+    - text: Checks
+    - option "items.create ↵ run" [selected]
+    - option "items.get ↵ open · ⌘↵ run"
+    - option "items.update ↵ run"
+    - option "read a renamed item ↵ open · ⌘↵ run"
+  - text: ↑↓ move ↵ open ⌘↵ run esc close"
+`;
+
 exports[`the page, page by page > the failures 1`] = `
 "- main:
   - heading "Failures" [level=1]
-  - paragraph: 1 failure found, each simplified to the smallest run that still fails.
-  - button "read a renamed item step 3 (items.get as guest) crashed on valid input read a renamed item · step 3 · items.get as guest"
-  - text: read a renamed item step 3 (items.get as guest) crashed on valid input
+  - text: 1 failure, each simplified to the smallest run that still fails.
+  - button "Rerun 1 failed"
+  - 'button "Crash read a renamed item · step 3 TypeError: Cannot read properties of undefined (reading ''trim'') read a renamed item step 3 (items.get as guest) crashed on valid input"'
+  - text: Crash found once read a renamed item step 3 (items.get as guest) crashed on valid input
   - term: Check
   - definition:
     - button "read a renamed item"
@@ -222,11 +282,27 @@ exports[`the page, page by page > the failures 1`] = `
   - definition: success
   - term: Replay
   - definition: flow:42:0:0*3
-  - button "Copy report"
+  - button "Copy for agent"
+  - button "Copy as test"
+  - button "Copy replay command"
   - button "Copy replay"
   - button "Copy plan"
+  - button "Rerun"
   - button "Export JSON"
-  - text: "Report as the test runner shows it read a renamed item step 3 (items.get as guest) crashed on valid input 1. items.create as owner {\\"name\\":\\"\\"} made up: name success {\\"id\\":\\"00000000-0000-4000-8000-000000000008\\"} 2. items.update as owner {\\"id\\":\\"00000000-0000-4000-8000-000000000008\\",\\"name\\":\\"\\"} made up: name success {\\"id\\":\\"00000000-0000-4000-8000-000000000008\\"} ✗ 3. items.get as guest {\\"id\\":\\"00000000-0000-4000-8000-000000000008\\"} crash TypeError: Cannot read properties of undefined (reading 'trim') found on run 1, then simplified 3 times rerun just this replay: 'flow:42:0:0*3' Thrown by items.get: TypeError: Cannot read properties of undefined (reading 'trim')""
+  - button "Copy report"
+  - text: Trace the smallest run that fails, step by step
+  - group: ✓ 01 items.create as owner OK 5.0 ms
+  - group: ✓ 02 items.update as owner OK 4.0 ms
+  - group:
+    - text: "! 03 items.get as guest, expects success CRASH 3.0 ms"
+    - heading "Sent" [level=4]
+    - group: "▸ { 1 field } \\"id\\": \\"00000000-0000-4000-8000-000000000008\\""
+    - button "Copy what step 3 sent": Copy
+    - heading "Got back" [level=4]
+    - group: "▸ { 1 field } \\"error\\": \\"TypeError: Cannot read properties of undefined (reading 'trim')\\""
+    - button "Copy what step 3 got back": Copy
+  - text: "Thrown by items.get: TypeError: Cannot read properties of undefined (reading 'trim') at get (src/items.ts:41:22)"
+  - group: Report, as the test runner shows it"
 `;
 
 exports[`the page, page by page > the flow editor, with a flow being made 1`] = `
@@ -325,65 +401,87 @@ exports[`the page, page by page > the flow editor, with a flow being made 1`] = 
 `;
 
 exports[`the page, page by page > the overview, after three checks 1`] = `
-"- banner:
-  - text: ZODZILLA / FLOW OPERATIONS
-  - button "Overview"
-  - button "Failures 1"
-  - text: 3 checks run, 1 failed
-  - button "Copy JSON"
-  - button "Export JSON"
-  - text: LIVE"
+"- text: Overview
+- button "Copy JSON"
+- button "Export JSON"
+- button "Switch between light and dark": ◐
+- button "Keyboard shortcuts": "?""
 `;
 
 exports[`the page, page by page > the overview, after three checks 2`] = `
 "- main:
   - heading "Overview" [level=1]
-  - text: 3 Checks run 2 Passed 1 Failed 14 Calls 14 p95 ms
+  - text: 3 checks run of 6
+  - button "Rerun 1 failed"
+  - text: 2 Passed 1 Failed 14 Calls 79% Got past "not found" 14 p95 ms
   - heading "Failures See them all ›" [level=2]:
     - text: Failures
     - button "See them all ›"
-  - button "read a renamed item step 3 (items.get as guest) crashed on valid input read a renamed item · step 3 · items.get as guest"
+  - 'button "Crash read a renamed item · step 3 TypeError: Cannot read properties of undefined (reading ''trim'') read a renamed item step 3 (items.get as guest) crashed on valid input"'
   - heading "Results" [level=2]
   - table:
     - rowgroup:
-      - row "Status Check Kind Runs Calls Success p95 ms":
-        - columnheader "Status"
-        - columnheader "Check"
-        - columnheader "Kind"
-        - columnheader "Runs"
-        - columnheader "Calls"
-        - columnheader "Success"
-        - columnheader "p95 ms"
+      - row "Sort by status Sort by check Sort by kind Sort by runs Sort by calls Outcomes Sort by success Sort by p95 ms Sort by finished":
+        - columnheader "Sort by status":
+          - button "Sort by status": Status ↓
+        - columnheader "Sort by check":
+          - button "Sort by check": Check
+        - columnheader "Sort by kind":
+          - button "Sort by kind": Kind
+        - columnheader "Sort by runs":
+          - button "Sort by runs": Runs
+        - columnheader "Sort by calls":
+          - button "Sort by calls": Calls
+        - columnheader "Outcomes"
+        - columnheader "Sort by success":
+          - button "Sort by success": Success
+        - columnheader "Sort by p95 ms":
+          - button "Sort by p95 ms": p95 ms
+        - columnheader "Sort by finished":
+          - button "Sort by finished": Finished
     - rowgroup:
-      - row "FAILED read a renamed item flow 1 3 67% 9.0":
+      - row "FAILED read a renamed item flow 1 3 67% 9.0 just now":
         - cell "FAILED"
         - cell "read a renamed item"
         - cell "flow"
         - cell "1"
         - cell "3"
+        - cell
         - cell "67%"
         - cell "9.0"
-      - row "PASSED make then read flow 4 8 100% 14":
+        - cell "just now"
+      - row "PASSED make then read flow 4 8 100% 14 just now":
         - cell "PASSED"
         - cell "make then read"
         - cell "flow"
         - cell "4"
         - cell "8"
+        - cell
         - cell "100%"
         - cell "14"
-      - row "PASSED items.get endpoint 3 3 0% ⚠ 5.0":
+        - cell "just now"
+      - row "PASSED items.get endpoint 3 3 0% ⚠ 5.0 just now":
         - cell "PASSED"
         - cell "items.get"
         - cell "endpoint"
         - cell "3"
         - cell "3"
+        - cell
         - cell "0% ⚠"
-        - cell "5.0""
+        - cell "5.0"
+        - cell "just now""
 `;
 
 exports[`the page, page by page > the overview, after three checks 3`] = `
-"- navigation "Checks":
-  - searchbox "Search checks"
+"- complementary "Navigation and checks":
+  - text: zodzilla live
+  - button "Search or run… ⌘K"
+  - navigation "Pages":
+    - button "Overview"
+    - button "Failures 1"
+    - button "New flow"
+  - text: Checks 6
+  - searchbox "Filter checks"
   - button "All 6" [pressed]
   - button "Failed 1"
   - button "Passed 2"
@@ -401,7 +499,7 @@ exports[`the page, page by page > the overview, after three checks 3`] = `
   - button "Show results for read a renamed item": ›
   - text: Endpoints 4
   - checkbox "Select every endpoint in items"
-  - button "items, 3 endpoints" [expanded]: items 1 passed 3
+  - button "items, 3 endpoints" [expanded]: items 1 ✓ 3
   - checkbox "Select items.create"
   - text: create
   - checkbox "Select items.get"
