@@ -118,7 +118,12 @@ export interface Settings {
   replay: Replay | undefined
   numRuns: number | undefined
   seed: number | undefined
+  /** How many times to try a simpler input once one fails, before reporting the simplest so far */
+  maxShrinks: number | undefined
 }
+
+// Plenty for code that answers in microseconds, and a few seconds for an endpoint that queries a database
+const MAX_SHRINKS = 1000
 
 /** How a generated value appears in a report */
 export interface Presentation {
@@ -134,10 +139,23 @@ export async function runPass<T>(
   examples: T[],
   property: (value: T) => Promise<void>,
   present: (value: T) => Presentation,
-  { subject, callSite, replay, numRuns, seed }: Settings,
+  { subject, callSite, replay, numRuns, seed, maxShrinks = MAX_SHRINKS }: Settings,
 ): Promise<void> {
   if (replay && replay.pass !== pass) return
-  const details = await fc.check(fc.asyncProperty(arb, property), {
+  // Once a run fails, each call is a try at a simpler input. Past maxShrinks, every try passes without
+  // calling the code, so shrinking ends with the simplest input found so far
+  let tries: number | undefined
+  let stopped = false
+  const capped = async (value: T) => {
+    if (tries !== undefined && tries++ >= maxShrinks) return void (stopped = true)
+    try {
+      await property(value)
+    } catch (error) {
+      tries ??= 0
+      throw error
+    }
+  }
+  const details = await fc.check(fc.asyncProperty(arb, capped), {
     // Examples stay in when replaying: they're part of what the path counts
     examples: examples.map((example): [T] => [example]),
     ...(replay
@@ -150,7 +168,9 @@ export async function runPass<T>(
   if (!(verdict instanceof Verdict) || !details.counterexample) throw verdict
   const { input, rows, pin } = present(details.counterexample[0])
   const token = `${pass}:${details.seed}:${compactPath(details.counterexamplePath ?? '')}`
-  const simplified = details.numShrinks ? `, then simplified ${plural(details.numShrinks, 'time')}` : ''
+  const simplified =
+    (details.numShrinks ? `, then simplified ${plural(details.numShrinks, 'time')}` : '') +
+    (stopped ? `, stopping at maxShrinks (${plural(maxShrinks, 'try', 'tries')})` : '')
   const lines = [
     verdict.message,
     '',
@@ -209,7 +229,7 @@ function whereThrown(thrown: unknown): string[] {
 }
 
 const row = ([label, text]: Note) => `  ${label.padEnd(16)} ${text}`
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
+const plural = (n: number, noun: string, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
 export interface Replay {
   pass: Pass

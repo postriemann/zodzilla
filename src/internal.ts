@@ -330,7 +330,10 @@ export const BOUNDARY_ITEMS = 100
  * what broke the code
  */
 export const sometimes = <T>(arb: fc.Arbitrary<T>, boundary: fc.Arbitrary<T>) =>
-  fc.oneof({ withCrossShrink: true }, { weight: 24, arbitrary: arb }, { weight: 1, arbitrary: boundary })
+  fc.oneof({ withCrossShrink: true }, { weight: BOUNDARY_ODDS - 1, arbitrary: arb }, { weight: 1, arbitrary: boundary })
+
+/** One value in this many is at a length limit */
+export const BOUNDARY_ODDS = 25
 
 // Each value that's hostile to databases, of those that fit a schema, comes out about one time in this many,
 // so on a simple schema each turns up within about that many runs
@@ -398,9 +401,12 @@ export function reachingLimits<T>(
 ): fc.Arbitrary<T> {
   const arb = make(min, max)
   if (max === undefined || max > limit) return arb
-  const lengths = [...new Set([max, max - 1, ...(min > 0 ? [min] : [])])].filter((n) => n >= min)
-  return sometimes(arb, fc.oneof(...lengths.map((n) => make(n, n))))
+  return sometimes(arb, fc.oneof(...limitLengths(min, max).map((n) => make(n, n))))
 }
+
+/** The lengths at a limit: the max, one under it, and the min, if it's more than 0 */
+export const limitLengths = (min: number, max: number) =>
+  [...new Set([max, max - 1, ...(min > 0 ? [min] : [])])].filter((n) => n >= min)
 
 /** A collection arbitrary that, inside recursive schemas, tends to empty as it nests so trees stay finite */
 export function collection<T>(

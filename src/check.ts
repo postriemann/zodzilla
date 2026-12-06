@@ -51,6 +51,8 @@ interface SharedOptions<S extends Schema> extends Options {
   replay?: string
   numRuns?: number
   seed?: number
+  /** How many simpler inputs to try once one fails, before reporting the simplest so far. Default 1000 */
+  maxShrinks?: number
 }
 
 export interface CheckOptions<S extends Schema> extends SharedOptions<S> {
@@ -119,6 +121,7 @@ async function checkAs(
     replay: parseReplay(options.replay),
     numRuns: options.numRuns,
     seed: options.seed,
+    maxShrinks: options.maxShrinks,
   }
   const { subject } = settings
   const schema = options.input

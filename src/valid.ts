@@ -12,7 +12,6 @@ import {
   depthOptions,
   formatPath,
   overrideFor,
-  reachingLimits,
   recurse,
   sizeBounds,
   sometimes,
@@ -21,6 +20,7 @@ import {
   withContext,
   ZodzillaError,
 } from './internal.js'
+import { ArrayOf } from './arrays.js'
 import { bigintArb, dateArb, numberArb } from './numbers.js'
 import type { Options } from './options.js'
 import { fromPattern, stringArb } from './strings.js'
@@ -82,12 +82,17 @@ function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> 
     case 'array': {
       const { min, max, other } = sizeBounds(schema)
       const element = arbitrary(def.element, [...path, '[]'], ctx)
-      const array = (minLength: number, maxLength: number | undefined) =>
-        fc.array(element, { minLength, ...(maxLength === undefined ? {} : { maxLength }), depthIdentifier: ctx.depth })
-      // No boundary lengths inside recursive schemas, where arrays at their max would make trees explode
-      const arb = collection(ctx, min, max, (minLength, maxLength) =>
-        ctx.recursive ? array(minLength, maxLength) : reachingLimits(array, minLength, maxLength, BOUNDARY_ITEMS),
-      )
+      // Inside recursive schemas, fast-check's own arrays thin out as they nest, which keeps trees finite, and
+      // there are no boundary lengths, which would make them explode
+      const arb = ctx.recursive
+        ? collection(ctx, min, max, (minLength, maxLength) =>
+            fc.array(element, {
+              minLength,
+              ...(maxLength === undefined ? {} : { maxLength }),
+              depthIdentifier: ctx.depth,
+            }),
+          )
+        : new ArrayOf(element, min, max)
       return other ? validated(arb, schema, path, ctx) : arb
     }
     case 'set': {

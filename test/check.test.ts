@@ -465,6 +465,43 @@ describe('an input schema that accepts any value', () => {
   })
 })
 
+describe('simplifying large arrays', () => {
+  const Item = z.object({ sku: z.string(), qty: z.int().min(1).max(100), note: z.string().optional() })
+  const Basket = z.object({ items: z.array(Item).max(100) })
+
+  test('halves come off first, and a body made at its max length can still get shorter', async () => {
+    let calls = 0
+    const tooMany = (raw: unknown) => {
+      calls++
+      if (Basket.parse(raw).items.length > 50) throw new Error('too many items for one query')
+    }
+    for (const seed of [1, 2, 3]) {
+      calls = 0
+      const error = await failure(check(tooMany, { input: Basket, seed, rejects: false, numRuns: 1000 }))
+      expect((error.input as z.infer<typeof Basket>).items).toHaveLength(51)
+      expect(calls).toBeLessThan(250)
+    }
+  })
+
+  test('stops after maxShrinks tries, and says so', async () => {
+    const Full = z.object({ items: z.array(Item).length(100) })
+    let calls = 0
+    const anyBig = (raw: unknown) => {
+      calls++
+      if (Full.parse(raw).items.some((item) => item.qty > 50)) throw new Error('qty over 50')
+    }
+    const error = await failure(check(anyBig, { input: Full, seed: 1, rejects: false, maxShrinks: 40 }))
+    const found = Number(/on run (\d+)/.exec(error.message)?.[1])
+    expect(calls - found).toBeLessThanOrEqual(40)
+    expect(error.message).toMatch(
+      /\n {2}found +on run \d+, then simplified \d+ times?, stopping at maxShrinks \(40 tries\)\n/,
+    )
+    // The replay still gives what was reported
+    const again = await failure(check(anyBig, { input: Full, rejects: false, replay: error.replay }))
+    expect(again.input).toEqual(error.input)
+  })
+})
+
 describe('replay tokens', () => {
   // Shrinking 100 numbers down takes many steps, which makes a long path
   const Numbers = z.array(z.int().min(0).max(1000)).length(100)

@@ -76,6 +76,8 @@ export interface RouteOptions<S extends Schema> extends Options {
   replay?: string
   numRuns?: number
   seed?: number
+  /** How many simpler requests to try once one fails, before reporting the simplest so far. Default 1000 */
+  maxShrinks?: number
 }
 
 /** Headers, or a function that works them out for each request */
@@ -128,6 +130,7 @@ export async function checkRoute<S extends Schema>(
     replay: parseReplay(options.replay),
     numRuns: options.numRuns,
     seed: options.seed,
+    maxShrinks: options.maxShrinks,
   }
   const { subject } = settings
   if (acceptsAnything(schema)) {
