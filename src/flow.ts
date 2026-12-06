@@ -897,7 +897,18 @@ export type FlowEvent =
       /** How the bad input it got first was sorted, with invalidAt */
       bad?: Classification['kind']
     }
-  | { type: 'failure'; flow: string; step: number; headline: string }
+  | {
+      type: 'failure'
+      flow: string
+      step: number
+      headline: string
+      /** The whole report, as the CheckFailure's message has it */
+      report: string
+      /** How to rerun just this failure, as the replay option or ZODZILLA_REPLAY */
+      replay: string
+      /** What failed, simplified, as plain JSON: a flow's plan, which examples takes, or a chain's calls */
+      plan?: unknown
+    }
   | { type: 'done'; flow: string; passed: boolean; runs: number }
 
 /** Calls `listener` with each event, ignoring what it throws, so a broken view can't fail a check */
@@ -1375,7 +1386,16 @@ async function checkWith(
   if (!found.all.length && !settings.replay) warnUnchecked(flow, stats, ran.runs)
   for (const group of found.all) {
     const step = Number(/^step (\d+):/.exec(group.kind)?.[1] ?? 0)
-    emit({ type: 'failure', flow: flow.name, step, headline: group.failure.message.split('\n')[0]! })
+    const { message, replay, input } = group.failure
+    emit({
+      type: 'failure',
+      flow: flow.name,
+      step,
+      headline: message.split('\n')[0]!,
+      report: message,
+      replay,
+      plan: JSON.parse(planToJson(input as FlowPlan, { indent: 0 })),
+    })
   }
   emit({ type: 'done', flow: flow.name, passed: !found.all.length, runs: ran.runs })
   found.report()

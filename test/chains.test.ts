@@ -119,6 +119,8 @@ describe('zz.checkChains', () => {
       flow: 'chains',
       step: 3,
       headline: expect.stringMatching(/^items\.update crashed on valid input/),
+      report: expect.stringContaining('Thrown by items.update'),
+      replay: expect.stringMatching(/^sequence:/),
     })
     expect(seen.at(-1)).toMatchObject({ type: 'done', passed: false })
   })

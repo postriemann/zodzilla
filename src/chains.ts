@@ -160,7 +160,16 @@ export async function checkChains(endpoints: readonly Endpoint[], options: Chain
     )
     for (const group of merged) {
       const step = endpoints.findIndex((endpoint) => group.endpoints.includes(endpoint.name)) + 1
-      emit({ type: 'failure', flow: name, step, headline: group.failure.message.split('\n')[0]! })
+      const { message, replay, input } = group.failure
+      emit({
+        type: 'failure',
+        flow: name,
+        step,
+        headline: message.split('\n')[0]!,
+        report: message,
+        replay,
+        plan: jsonable(input),
+      })
     }
     emit({ type: 'done', flow: name, passed: !merged.length, runs: checked.report.runs.ran })
     if (merged.length) throw suiteFailure(merged, endpoints.length, [], checked.report)
@@ -208,6 +217,17 @@ async function singleCalls(
     tallies.set(endpoint.name, tally)
   }
   return tallies
+}
+
+/** A value as plain JSON, as near as it goes: what JSON can't carry becomes text */
+function jsonable(value: unknown): unknown {
+  try {
+    return JSON.parse(
+      JSON.stringify(value, (_, inner: unknown) => (typeof inner === 'bigint' ? String(inner) : inner)) ?? 'null',
+    )
+  } catch {
+    return fc.stringify(value)
+  }
 }
 
 const defined = (reach: ChainReach): ChainReach =>

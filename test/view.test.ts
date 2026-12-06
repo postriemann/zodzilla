@@ -80,6 +80,11 @@ describe('onEvent', () => {
       step: 2,
       headline: 'notes step 2 (notes.get) crashed on valid input',
     })
+    // The whole report, as the CheckFailure has it, how to rerun it, and the plan to pin
+    const full = failure as { report: string; replay: string; plan: zz.FlowPlan }
+    expect(full.report).toMatch(/^notes step 2 \(notes\.get\) crashed on valid input\n\n.*✗ 2\. notes\.get/s)
+    expect(full.replay).toMatch(/^flow:/)
+    expect(full.plan).toMatchObject({ format: 'zodzilla-flow-plan', flow: 'notes' })
     expect(seen.at(-1)).toMatchObject({ type: 'done', passed: false })
   })
 
