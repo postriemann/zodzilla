@@ -629,6 +629,11 @@ export interface FlowOptions extends Options {
   budgetMs?: number
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
   replay?: string
+  /**
+   * Plans to always run first, like the `always test it` line from an earlier failure, or plans planFromJson
+   * read. A pinned plan that fails can still lose steps, but its fields stay as they are
+   */
+  examples?: readonly unknown[]
   numRuns?: number
   seed?: number
   /** How many simpler plans to try once one fails, before reporting the simplest so far. Default 1000 */
@@ -701,18 +706,158 @@ function plansFor(flow: Flow, options: FlowOptions, actors: readonly ActorRef[])
   const inputs = flow.steps.map((step, i) =>
     inputsFor(flow.name, step, `step ${i + 1} (${step.endpoint.name})`, options),
   )
-  return fc.tuple(...inputs).map((made): FlowPlan => ({
-    format: 'zodzilla-flow-plan',
-    version: 1,
-    flow: flow.name,
-    steps: made.map((input, i) => ({
-      step: i + 1,
-      endpoint: flow.steps[i]!.endpoint.name,
-      as: as[i]!,
-      expect: flow.steps[i]!.expect,
-      input,
-    })),
-  }))
+  return new Plans(flow, as, inputs)
+}
+
+/** The steps whose references point to each step, directly or through other steps, by index */
+function dependentsOf(flow: Flow): Set<number>[] {
+  const dependents = flow.steps.map(() => new Set<number>())
+  flow.steps.forEach((step, j) => {
+    // A step's references only point back, so whatever i depends on is known by now
+    for (const i of refsIn(step.template)) {
+      for (const [k, theirs] of dependents.entries()) if (k === i || theirs.has(i)) theirs.add(j)
+    }
+  })
+  return dependents
+}
+
+function refsIn(template: Template): number[] {
+  switch (template.kind) {
+    case 'ref':
+      return [template.ref.step]
+    case 'array':
+      return template.items.flatMap(refsIn)
+    case 'object':
+      return template.fields.flatMap(([, field]) => refsIn(field))
+    default:
+      return []
+  }
+}
+
+/**
+ * How far simplifying a plan has got: which of the flow's steps it still has, each one's generated input, and
+ * the stage: taking steps out, then simplifying their fields one step at a time, from `start`
+ */
+class Shrinking {
+  constructor(
+    readonly kept: readonly number[],
+    readonly inputs: readonly fc.Value<unknown>[],
+    readonly stage: 'remove' | 'fields' = 'remove',
+    readonly start = 0,
+  ) {}
+}
+
+/**
+ * Plans for a flow. A failing plan simplifies by taking out steps, latest first, each with the steps that refer
+ * to it, and keeps each that still fails. That leaves the failing step and what it needs, whether it needs a step
+ * for its references or for what that step did. Then each step's generated fields simplify
+ */
+class Plans extends fc.Arbitrary<FlowPlan> {
+  private readonly dependents: Set<number>[]
+
+  constructor(
+    private readonly flow: Flow,
+    private readonly as: readonly string[],
+    private readonly inputs: readonly fc.Arbitrary<unknown>[],
+  ) {
+    super()
+    this.dependents = dependentsOf(flow)
+  }
+
+  generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<FlowPlan> {
+    const inputs = this.inputs.map((arb) => arb.generate(mrng, biasFactor))
+    return this.made(
+      new Shrinking(
+        this.flow.steps.map((_, i) => i),
+        inputs,
+      ),
+    )
+  }
+
+  private made(at: Shrinking): fc.Value<FlowPlan> {
+    const plan: FlowPlan = {
+      format: 'zodzilla-flow-plan',
+      version: 1,
+      flow: this.flow.name,
+      steps: at.kept.map((i, n) => ({
+        step: i + 1,
+        endpoint: this.flow.steps[i]!.endpoint.name,
+        as: this.as[i]!,
+        expect: this.flow.steps[i]!.expect,
+        input: at.inputs[n]!.value_,
+      })),
+    }
+    return new fc.Value(plan, at)
+  }
+
+  /** A pinned plan can lose steps, if it's a plan for this flow */
+  canShrinkWithoutContext(value: unknown): value is FlowPlan {
+    return misfitPlan(this.flow, value) === undefined
+  }
+
+  shrink(plan: FlowPlan, context: unknown): fc.Stream<fc.Value<FlowPlan>> {
+    // A pinned plan's inputs have no context, so only its steps can go
+    const at =
+      context instanceof Shrinking
+        ? context
+        : new Shrinking(
+            plan.steps.map((s) => s.step - 1),
+            plan.steps.map((s) => new fc.Value(s.input, undefined)),
+          )
+    const fields = this.fields(at)
+    return at.stage === 'remove' ? this.removals(at).join(fields) : fields
+  }
+
+  /** The plan without each step and the steps that depend on it, latest first */
+  private removals({ kept, inputs }: Shrinking): fc.Stream<fc.Value<FlowPlan>> {
+    return fc.Stream.of(...[...kept.keys()].reverse()).flatMap((n) => {
+      const gone = this.dependents[kept[n]!]!
+      const keep = [...kept.keys()].filter((m) => m !== n && !gone.has(kept[m]!))
+      if (!keep.length) return fc.Stream.nil()
+      return fc.Stream.of(
+        this.made(
+          new Shrinking(
+            keep.map((m) => kept[m]!),
+            keep.map((m) => inputs[m]!),
+          ),
+        ),
+      )
+    })
+  }
+
+  /** The plan with one step's input simplified, in turn from `start` */
+  private fields({ kept, inputs, start }: Shrinking): fc.Stream<fc.Value<FlowPlan>> {
+    return fc.Stream.of(...[...kept.keys()].slice(start)).flatMap((n) => {
+      const arb = this.inputs[kept[n]!]!
+      const input = inputs[n]!
+      if (input.context === undefined && !arb.canShrinkWithoutContext(input.value_)) return fc.Stream.nil()
+      return arb
+        .shrink(input.value_, input.context)
+        .map((simpler) =>
+          this.made(new Shrinking(kept, [...inputs.slice(0, n), simpler, ...inputs.slice(n + 1)], 'fields', n)),
+        )
+    })
+  }
+}
+
+/** Why `value` isn't a plan for `flow`, or undefined if it is one */
+function misfitPlan(flow: Flow, value: unknown): string | undefined {
+  const plan = value as Partial<FlowPlan> | undefined
+  if (plan?.format !== 'zodzilla-flow-plan' || !Array.isArray(plan.steps)) {
+    return "isn't a plan, as planFlow makes or a report's always test it line gives"
+  }
+  if (plan.flow !== flow.name) return `is a plan for '${String(plan.flow)}', not '${flow.name}'`
+  let last = 0
+  for (const step of plan.steps) {
+    const n = (step as Partial<PlannedStep> | undefined)?.step
+    const ours = typeof n === 'number' ? flow.steps[n - 1] : undefined
+    if (!ours || n! <= last) return `has a step ${String(n)}, which isn't the next step of the flow`
+    if (step.endpoint !== ours.endpoint.name) {
+      return `: step ${n} is ${step.endpoint} in the plan, but ${ours.endpoint.name} in the flow`
+    }
+    last = n!
+  }
+  return undefined
 }
 
 // How a classification reads in a headline, and how an expectation does
@@ -740,17 +885,36 @@ export async function checkFlow(flow: Flow, options: FlowOptions = {}): Promise<
   if (!Array.isArray(flow?.steps)) throw new ZodzillaError('checkFlow needs a flow, as zz.flow makes')
   const actors = actorsOf(options)
   const plans = plansFor(flow, options, actors)
+  const examples = (options.examples ?? []).map((example, i) => pinned(flow, untag(example), i, actors))
   const guard = options.offline === false ? undefined : await Offline.start(options.allowHosts)
   try {
-    return await checkWith(flow, plans, options, { actors, callSite, guard })
+    return await checkWith(flow, plans, examples, options, { actors, callSite, guard })
   } finally {
     await guard?.stop()
   }
 }
 
+/** An example, checked as a plan for `flow` */
+function pinned(flow: Flow, example: unknown, i: number, actors: readonly ActorRef[]): FlowPlan {
+  const wrong = misfitPlan(flow, example)
+  if (wrong !== undefined)
+    throw new ZodzillaError(`${flow.name}: examples[${i}]${wrong.startsWith(':') ? '' : ' '}${wrong}`)
+  const plan = example as FlowPlan
+  const names = actors.map((actor) => actor.name)
+  const stranger = plan.steps.find((step) => !names.includes(step.as))
+  if (stranger) {
+    throw new ZodzillaError(
+      `${flow.name}: examples[${i}]: step ${stranger.step} is as '${stranger.as}', which isn't one of the actors: ` +
+        names.join(', '),
+    )
+  }
+  return plan
+}
+
 async function checkWith(
   flow: Flow,
   plans: fc.Arbitrary<FlowPlan>,
+  examples: FlowPlan[],
   options: FlowOptions,
   { actors, callSite, guard }: { actors: readonly ActorRef[]; callSite: string[]; guard: Offline | undefined },
 ): Promise<FlowStats> {
@@ -838,9 +1002,9 @@ async function checkWith(
   const ran = await runPass(
     'flow',
     plans,
-    [],
+    examples,
     async (plan) => void (await play(plan, execute, judge)),
-    (plan) => ({ input: plan, rows: [] }),
+    (plan) => ({ input: plan, rows: [], pin: planToJson(plan, { indent: 0 }) }),
     settings,
     found,
   )

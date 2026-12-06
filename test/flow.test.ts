@@ -312,3 +312,97 @@ describe('plans apart from running them', () => {
     )
   })
 })
+
+/** Projects that can be locked, where renaming a locked project crashes. With boom: true, only the name 'boom' does */
+function lockingApp({ boom = false } = {}) {
+  const projects = new Map<string, { name: string; locked: boolean }>()
+  const Id = z.object({ projectId: z.uuid() })
+  const ping = zz.endpoint('noise.ping', z.object({ text: z.string() }), () => 'pong')
+  const create = zz.endpoint('projects.create', z.object({ name: z.string() }), (input) => {
+    const id = crypto.randomUUID()
+    projects.set(id, { name: input.name, locked: false })
+    return { id }
+  })
+  const lock = zz.endpoint('projects.lock', Id, (input) => {
+    const project = projects.get(input.projectId)
+    if (!project) throw new HttpError(404)
+    project.locked = true
+    return { locked: true }
+  })
+  const rename = zz.endpoint('projects.rename', Id.extend({ name: z.string() }), (input) => {
+    const project = projects.get(input.projectId)
+    if (!project) throw new HttpError(404)
+    const locked = boom ? input.name === 'boom' : project.locked
+    // Planted: a locked project has no editor
+    const editor = locked ? undefined : { name: input.name }
+    return { name: editor!.name }
+  })
+  const get = zz.endpoint(
+    'projects.get',
+    Id,
+    (input) => projects.get(input.projectId) ?? Promise.reject(new HttpError(404)),
+  )
+  return zz.flow('rename a locked project', ({ step }) => {
+    step(ping, {})
+    const project = step(create, {})
+    step(lock, { projectId: project.id })
+    step(ping, {})
+    step(rename, { projectId: project.id })
+    step(get, { projectId: project.id })
+  })
+}
+
+describe('shrinking and replay', () => {
+  test('a failing plan loses every step the failure doesn’t need, keeping the ones it depends on, even through state', async () => {
+    const error = await failure(zz.checkFlow(lockingApp(), { seed: 1 }))
+    expect(error.message).toMatch(/^rename a locked project step 5 \(projects\.rename\) crashed on valid input\n/)
+    const plan = error.input as zz.FlowPlan
+    // Step 3 is only linked to step 5 by what it does to the project, so it stays because without it nothing fails
+    expect(plan.steps.map((s) => s.step)).toEqual([2, 3, 5])
+    // Generated fields simplify too
+    expect(plan.steps[0]!.input).toEqual({ name: '' })
+  })
+
+  test('the replay token reruns the whole plan', async () => {
+    const flow = lockingApp()
+    const error = await failure(zz.checkFlow(flow))
+    expect(error.replay).toMatch(/^flow:-?\d+:/)
+    const again = await failure(zz.checkFlow(flow, { replay: error.replay }))
+    expect(again.message.split('\n')[0]).toBe(error.message.split('\n')[0])
+    expect(again.input).toEqual(error.input)
+  })
+
+  test('a pinned plan in examples runs first, and can still lose steps', async () => {
+    const flow = lockingApp({ boom: true })
+    const [plan] = fc.sample(zz.planFlow(flow), { seed: 2, numRuns: 1 })
+    const pinned = structuredClone(plan!)
+    ;(pinned.steps[4]!.input as { name: string }).name = 'boom'
+    const error = await failure(zz.checkFlow(flow, { examples: [pinned] }))
+    expect(error.message).toMatch(/\n {2}found +on run 1, then simplified/)
+    // Fields of a pinned plan stay as they are
+    expect((error.input as zz.FlowPlan).steps.map((s) => s.step)).toEqual([2, 5])
+    expect((error.input as zz.FlowPlan).steps[1]!.input).toMatchObject({ name: 'boom' })
+  })
+
+  test('the report gives the plan to pin, as examples take it', async () => {
+    const flow = lockingApp()
+    const error = await failure(zz.checkFlow(flow))
+    const line = error.message.split('\n').find((l) => l.includes('always test it'))!
+    const pinned = JSON.parse(line.replace(/^ +always test it +examples: \[(.*)\]$/, '$1')) as zz.FlowPlan
+    expect(pinned).toEqual(JSON.parse(zz.planToJson(error.input as zz.FlowPlan)))
+    const again = await failure(zz.checkFlow(flow, { examples: [pinned], numRuns: 1 }))
+    expect(again.message).toMatch(/\n {2}found +on run 1\n/)
+  })
+
+  test("a pinned plan that doesn't fit the flow gets a clear error", async () => {
+    const [plan] = fc.sample(zz.planFlow(lockingApp()), { seed: 3, numRuns: 1 })
+    const app = documentsApp()
+    await expect(zz.checkFlow(shareDocument(app), { actors, examples: [plan!] })).rejects.toThrow(
+      /examples\[0\] is a plan for 'rename a locked project', not 'share a document'/,
+    )
+    const wrong = { ...plan!, flow: 'share a document' }
+    await expect(zz.checkFlow(shareDocument(app), { actors, examples: [wrong] })).rejects.toThrow(
+      /examples\[0\]: step 1 is noise\.ping in the plan, but projects\.create in the flow/,
+    )
+  })
+})
