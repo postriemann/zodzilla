@@ -12,6 +12,7 @@ import {
   checksOf,
   formatPath,
   reachingLimits,
+  UnionOption,
   unsatisfiable,
   validated,
   withHostile,
@@ -206,12 +207,14 @@ export function fromPattern(
     )
   } catch (error) {
     const reason = unsupportedBecause(error)
+    // A union option's place in the path already shows its regex
+    const where = path.at(-1) instanceof UnionOption ? formatPath(path) : `${formatPath(path)} matching ${pattern}`
     return budgetedFilter(
       text(0, maxLength),
       (value) => accepts(schema, value),
       ctx.maxRejections,
       () =>
-        `Can't generate strings for ${formatPath(path)} matching ${pattern}: ${reason}, and ${ctx.maxRejections} ` +
+        `Can't generate strings for ${where}: ${reason}, and ${ctx.maxRejections} ` +
         "random strings in a row didn't match it either. Pass an override for that schema in the options: " +
         'overrides: [zz.override(thatSchema, arbitrary)]',
     )

@@ -202,6 +202,16 @@ describe('messages about union options', () => {
     expect(warning).toContain("Can't generate values for id (custom; in union option 2 of 2: object (id))")
   })
 
+  test("say a regex fast-check can't generate from once, when the option already shows it", () => {
+    // A lookahead, and digits that random text almost never lines up to match
+    const Code = z.object({ code: z.union([z.int(), z.string().regex(/^(?=\d{6}$)\d+$/)]) })
+    const [warning] = warnings(() => fc.sample(valid(Code, { maxRejections: 50 }), { numRuns: 20, seed: 1 }))
+    expect(warning).toMatch(
+      /^zodzilla: Can't generate strings for code \(union option 2 of 2: string matching \/\^\(\?=\\d\{6\}\$\)\\d\+\$\/\): fast-check can't generate from lookaheads/,
+    )
+    expect(warning?.match(/matching/g)).toHaveLength(1)
+  })
+
   test('list every option when none can be generated', () => {
     const Impossible = z.object({
       pick: z.union([z.email().refine(() => false), z.object({ a: z.string(), b: z.int() }).refine(() => false)]),
