@@ -173,6 +173,34 @@ describe('running checks', () => {
     await expect.poll(() => page.locator('.calls tr.more').textContent()).toMatch(/^sent\{"id":/)
   })
 
+  test("a wide graph scrolls, and stays where it's scrolled while calls come in and after", async () => {
+    // Each update takes the id the step before it returned, so the graph is a long line, wider than its box
+    const [create, , update] = itemsApp({ slow: 10 }) as zz.Endpoint[]
+    const chain = zz.flow('rename and rename again', ({ step }) => {
+      let last = step(create!, {})
+      for (let i = 0; i < 5; i++) last = step(update!, { id: last.id })
+    })
+    const page = await start({ flows: [chain], options: { numRuns: 40 } })
+    await pick(page, 'rename and rename again')
+    await page.locator('#run').click()
+    const graph = page.locator('#graph')
+    await expect.poll(() => graph.evaluate((box) => box.scrollWidth > box.clientWidth)).toBe(true)
+    // While calls are still coming in
+    await graph.evaluate((box) => void (box.scrollLeft = 400))
+    await page.waitForTimeout(400)
+    expect(await graph.evaluate((box) => box.scrollLeft)).toBe(400)
+    await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
+    // And once they've stopped, past the page's own redraws
+    await graph.evaluate((box) => void (box.scrollLeft = 250))
+    await page.waitForTimeout(2_500)
+    expect(await graph.evaluate((box) => box.scrollLeft)).toBe(250)
+    // The calls keep their place too
+    const calls = page.locator('.calls')
+    await calls.evaluate((box) => void (box.scrollTop = 120))
+    await page.waitForTimeout(1_500)
+    expect(await calls.evaluate((box) => box.scrollTop)).toBe(120)
+  })
+
   test('Stop stops after the check that is running', async () => {
     const endpoints = itemsApp({ slow: 30 })
     const page = await start({

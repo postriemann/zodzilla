@@ -1229,14 +1229,26 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var key = pageName === 'edit' ? 'edit' : pageName === 'failures' ? 'failures:' + failureKey + ':' + allFailures().length + ':' + JSON.stringify(openTrace) + ':' + document.documentElement.getAttribute('data-theme') : null
     if (key !== null && key === lastMainKey && !(pageName === 'edit' && editorDirty)) return
     lastMainKey = key
+    // While a mouse button is held in the page, like dragging a scrollbar, it waits, and catches up on release
+    if (holding && key === null) return
     var keepScroll = key === null || pageName === 'edit' || (pageName === 'failures' && key.indexOf('failures:' + failureKey + ':') === 0)
     var top = main.scrollTop
+    // Boxes that scroll on their own, like the graph, keep their place across a redraw
+    var places = {}
+    Array.prototype.forEach.call(main.querySelectorAll('[data-scroll]'), function (box) { places[box.getAttribute('data-scroll')] = [box.scrollLeft, box.scrollTop] })
     if (pageName === 'edit') { renderEditor(main); editorDirty = false }
     else if (pageName === 'failures') renderFailures(main)
     else if (pageName === 'check' && openName && checks[openName] && checks[openName].steps.length) renderCheck(main, checks[openName])
     else renderOverview(main)
     main.scrollTop = keepScroll ? top : 0
+    Array.prototype.forEach.call(main.querySelectorAll('[data-scroll]'), function (box) {
+      var place = places[box.getAttribute('data-scroll')]
+      if (place) { box.scrollLeft = place[0]; box.scrollTop = place[1] }
+    })
+    lastDrawn = Date.now()
   }
+  var holding = false
+  var lastDrawn = 0
   function pagehead(title, sub, tools, mono) {
     var head = el('div', { class: 'pagehead' })
     var titles = add(el('div', { class: 'titles' }), el('h1', mono ? { class: 'mono' } : {}, title))
@@ -1415,7 +1427,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     }
     var raw = el('details', { class: 'raw' }, undefined)
     raw.appendChild(el('summary', {}, 'Report, as the test runner shows it'))
-    raw.appendChild(el('pre', { class: 'report' }, f.report))
+    raw.appendChild(el('pre', { class: 'report', 'data-scroll': 'report:' + item.key }, f.report))
     if (!f.trace) raw.setAttribute('open', '')
     card.appendChild(raw)
     return card
@@ -1499,7 +1511,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var detail = el('div', { class: 'detail' })
     var left = el('div', { class: 'stack' })
     var graphBox = add(el('div', { class: 'card' }), add(el('div', { class: 'cardhead' }), el('span', {}, check.kind === 'chains' ? 'Endpoints, linked by the ids one makes and another takes' : 'Steps, linked by what each refers to'), el('span', {}, 'click a step to inspect it')))
-    var graph = el('div', { id: 'graph' })
+    var graph = el('div', { id: 'graph', 'data-scroll': 'graph:' + check.name })
     graph.appendChild(drawGraph(check))
     graphBox.appendChild(graph)
     var legend = el('div', { class: 'legend' })
@@ -1586,7 +1598,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       }
     })
     table.appendChild(body)
-    box.appendChild(add(el('div', { class: 'calls' }), table))
+    box.appendChild(add(el('div', { class: 'calls', 'data-scroll': 'calls:' + check.name }), table))
     return box
   }
   function inspector(check) {
@@ -1821,8 +1833,15 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   source.onopen = function () { connected = true; schedule() }
   source.onerror = function () { connected = false; schedule() }
   source.onmessage = function (message) { handle(JSON.parse(message.data)) }
-  // Keeps the graph's highlights fading, and times like "2 min ago" moving, after calls stop
-  setInterval(function () { if (pageName === 'overview' || pageName === 'check') schedule() }, 1000)
+  var mainBox = document.getElementById('main')
+  mainBox.addEventListener('pointerdown', function () { holding = true })
+  window.addEventListener('pointerup', function () { if (holding) { holding = false; schedule() } })
+  window.addEventListener('blur', function () { holding = false })
+  // While checks run, the graph's highlights fade; after, times like "2 min ago" move on, now and then
+  setInterval(function () {
+    var running = job && job.state === 'running'
+    if (running || Date.now() - lastDrawn > 15000) { if (pageName === 'overview' || pageName === 'check') schedule() }
+  }, 500)
 })()
 </script>
 </body>
