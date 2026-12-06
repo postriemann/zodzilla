@@ -2,13 +2,14 @@
 
 Small apps in different frameworks, each with tests that use zodzilla. Every example has an endpoint that passes its check, and one with a bug on purpose that zodzilla finds.
 
-| Example                | What it shows                                                                                                                                                    |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [hono](hono)           | `zz.checkRoute` on a Hono app that validates with `zValidator`. The buggy endpoint reads its body without checking it                                            |
-| [elysia](elysia)       | `zz.checkRoute` on an Elysia app that validates with Zod. The buggy endpoint crashes on a coupon code nobody's set up                                            |
-| [nextjs](nextjs)       | `zz.checkRoute` on App Router route handlers, called directly without starting Next. The buggy handler crashes on a body that isn't JSON                         |
-| [trpc](trpc)           | `zz.check` on procedures through a caller, and `zz.checkRoute` over HTTP through the fetch adapter. The buggy procedure crashes on a coupon code nobody's set up |
-| [functions](functions) | `zz.check` on plain functions: errors that are part of how they work, a pinned example, parsed input and an output schema. The buggy function divides by zero    |
+| Example                | What it shows                                                                                                                                                        |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [hono](hono)           | `zz.checkRoute` on a Hono app that validates with `zValidator`. The buggy endpoint reads its body without checking it                                                |
+| [elysia](elysia)       | `zz.checkRoute` on an Elysia app that validates with Zod. The buggy endpoint crashes on a coupon code nobody's set up                                                |
+| [nextjs](nextjs)       | `zz.checkRoute` on App Router route handlers, called directly without starting Next. The buggy handler crashes on a body that isn't JSON                             |
+| [trpc](trpc)           | `zz.check` on procedures through a caller, and `zz.checkRoute` over HTTP through the fetch adapter. The buggy procedure crashes on a coupon code nobody's set up     |
+| [auth](auth)           | `zz.checkRoute` with `auth` on a Hono app behind JWT auth: requests with missing or broken tokens must be turned away. The buggy endpoint forgot its auth middleware |
+| [functions](functions) | `zz.check` on plain functions: errors that are part of how they work, a pinned example, parsed input and an output schema. The buggy function divides by zero        |
 
 ## Running them
 

@@ -93,3 +93,41 @@ describe('tRPC over HTTP', () => {
     expect(firstFrame).toMatch(/trpc\.test\.ts/)
   })
 })
+
+describe('tRPC auth over HTTP', () => {
+  interface Context {
+    user: string | undefined
+  }
+  const a = initTRPC.context<Context>().create()
+  const signedIn = a.procedure.use(({ ctx, next }) => {
+    if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED' })
+    return next({ ctx: { user: ctx.user } })
+  })
+  const router = a.router({
+    orders: a.router({
+      create: signedIn.input(CreateOrder).mutation(({ input }) => ({ units: input.items.length })),
+      // Forgot the auth check
+      createAnyway: a.procedure.input(CreateOrder).mutation(({ input }) => ({ units: input.items.length })),
+    }),
+  })
+  const handler = (req: Request) =>
+    fetchRequestHandler({
+      endpoint: '/trpc',
+      req,
+      router,
+      // Only this exact token signs anyone in
+      createContext: () => ({ user: req.headers.get('authorization') === 'Bearer test-token' ? 'u1' : undefined }),
+    })
+  const auth = { headers: { authorization: 'Bearer test-token' } }
+
+  test('a mutation that checks who is calling turns away missing and broken credentials', async () => {
+    await zz.checkRoute(handler, { method: 'POST', path: '/trpc/orders.create', body: CreateOrder, auth })
+  })
+
+  test('one that forgot to check lets them in', async () => {
+    const error = await failure(
+      zz.checkRoute(handler, { method: 'POST', path: '/trpc/orders.createAnyway', body: CreateOrder, auth }),
+    )
+    expect(error.message).toMatch(/^POST \/trpc\/orders\.createAnyway let in a request with no credentials\n/)
+  })
+})

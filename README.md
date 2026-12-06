@@ -198,23 +198,54 @@ test('POST /trpc/orders.create', () =>
 
 tRPC wraps a successful result as `{ "result": { "data": ... } }`, so a `response` schema needs the same wrapping.
 
+## Endpoints behind auth
+
+Give zodzilla the endpoint's credentials with `auth`, and it sends them with every request. A function is called for each request, so tokens that expire or requests you sign work too:
+
+```ts
+zz.checkRoute(app.fetch, {
+  method: 'POST',
+  path: '/refunds',
+  body: Refund,
+  auth: { headers: async () => ({ authorization: `Bearer ${await testToken()}` }) },
+})
+```
+
+It then also sends good bodies with the credentials missing or broken: empty, cut short, changed by one character, 10,000 characters too long, under the wrong scheme, or swapped for random text. Those must be turned away with a 4xx. A 2xx means the endpoint let in someone it shouldn't have, and a 5xx means broken credentials crash it:
+
+```
+CheckFailure: POST /refunds let in a request with no credentials
+
+  body             {"orderId":" ","amount":5e-324}
+  credentials      none
+  status           201
+  response         {"refunded":5e-324}
+```
+
+This one forgot its auth middleware. A changed character getting in usually means the signature isn't being checked. Reports say how the credentials were broken, never what they were.
+
+Any 4xx counts as turned away, since auth middleware differs: Hono's `bearerAuth` answers a malformed header with a 400 and a bad token with a 401. To insist on particular statuses, set `auth.rejectStatus`, like `[401]`.
+
+For tRPC, check over HTTP through the fetch adapter, with `createContext` reading the credentials from the request. A caller has no credentials to break.
+
 ## Options
 
 Only `method`, `path` and `body` are needed.
 
-| Option         | What it's for                                                                                      |
-| -------------- | -------------------------------------------------------------------------------------------------- |
-| `method`       | `POST`, `PUT`, `PATCH` or `DELETE`                                                                 |
-| `path`         | Where the requests go, like `/orders`                                                              |
-| `body`         | The Zod schema for the JSON body                                                                   |
-| `response`     | A schema the JSON response must match, when a good request succeeds                                |
-| `allowStatus`  | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure |
-| `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                          |
-| `headers`      | Headers to send with every request, like an auth token                                             |
-| `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                              |
-| `replay`       | Rerun just one earlier failure                                                                     |
-| `numRuns`      | How many good and how many bad requests to send. Default 100 each                                  |
-| `seed`         | Send the same requests on every run                                                                |
+| Option         | What it's for                                                                                                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `method`       | `POST`, `PUT`, `PATCH` or `DELETE`                                                                                    |
+| `path`         | Where the requests go, like `/orders`                                                                                 |
+| `body`         | The Zod schema for the JSON body                                                                                      |
+| `response`     | A schema the JSON response must match, when a good request succeeds                                                   |
+| `allowStatus`  | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure                    |
+| `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                                             |
+| `headers`      | Headers to send with every request. A function is called for each request, for headers that change                    |
+| `auth`         | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth) |
+| `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                                                 |
+| `replay`       | Rerun just one earlier failure                                                                                        |
+| `numRuns`      | How many good and how many bad requests to send. Default 100 each                                                     |
+| `seed`         | Send the same requests on every run                                                                                   |
 
 ## Good to know
 

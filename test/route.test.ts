@@ -1,5 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { bearerAuth } from 'hono/bearer-auth'
+import { jwt, sign } from 'hono/jwt'
 import { describe, expect, test } from 'vitest'
 import * as z from 'zod'
 import { CheckFailure, checkRoute, rawBody, zz } from '../src/index.js'
@@ -207,10 +209,93 @@ describe('misuse', () => {
   })
 })
 
-test('headers can be worked out for each request', async () => {
-  let calls = 0
-  const headers = () => ({ 'x-request-id': String(++calls) })
-  const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
-  await checkRoute(app.fetch, { ...post, headers })
-  expect(calls).toBeGreaterThanOrEqual(200)
+describe('auth', () => {
+  const secret = 'test-secret'
+  const bearer = async () => ({
+    authorization: `Bearer ${await sign({ sub: 'u1', exp: Math.floor(Date.now() / 1000) + 600 }, secret, 'HS256')}`,
+  })
+  const orders = () => new Hono().post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+
+  test('headers can be worked out for each request', async () => {
+    let calls = 0
+    const headers = () => ({ 'x-request-id': String(++calls) })
+    await checkRoute(orders().fetch, { ...post, headers })
+    expect(calls).toBeGreaterThanOrEqual(200)
+  })
+
+  test('an endpoint behind JWT auth passes, with missing and broken credentials turned away', async () => {
+    const app = new Hono()
+      .use('/orders', jwt({ secret, alg: 'HS256' }))
+      .post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+    await checkRoute(app.fetch, { ...post, auth: { headers: bearer } })
+  })
+
+  test("so does one that turns malformed headers away with a 400, like Hono's bearerAuth", async () => {
+    const app = new Hono()
+      .use('/orders', bearerAuth({ token: 'good-token' }))
+      .post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+    await checkRoute(app.fetch, { ...post, auth: { headers: { authorization: 'Bearer good-token' } } })
+  })
+
+  test('an endpoint that forgot its auth middleware fails', async () => {
+    const error = await failure(checkRoute(orders().fetch, { ...post, auth: { headers: bearer } }))
+    expect(error.pass).toBe('auth')
+    expect(error.message).toMatch(/^POST \/orders let in a request with no credentials\n/)
+    expect(error.message).toMatch(/\n {2}credentials +none\n/)
+  })
+
+  test('one whose auth crashes on a malformed token fails, with the line that crashed', async () => {
+    // Decodes the token's payload without checking the token has one
+    const app = new Hono()
+      .use('/orders', async (c, next) => {
+        const token = c.req.header('authorization')?.split(' ')[1] ?? ''
+        const payload = JSON.parse(atob(token.split('.')[1]!)) as { sub?: string }
+        if (!payload.sub) return c.json({ error: 'who are you' }, 401)
+        await next()
+      })
+      .post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+    const error = await failure(checkRoute(app.fetch, { ...post, auth: { headers: bearer } }))
+    expect(error.message).toMatch(/^POST \/orders returned 500 for a request with /)
+    expect(error.stack?.split('\n').find((line) => /^\s+at /.test(line))).toMatch(/route\.test\.ts/)
+  })
+
+  test('one that never checks the signature lets a token with a broken signature in', async () => {
+    // Reads the payload but never verifies the signature, so any token that decodes gets in
+    const app = new Hono()
+      .use('/orders', async (c, next) => {
+        const [, payload] = (c.req.header('authorization')?.split(' ')[1] ?? '').split('.')
+        try {
+          if (!(JSON.parse(atob(payload!.replace(/-/g, '+').replace(/_/g, '/'))) as { sub?: string }).sub) throw 0
+        } catch {
+          return c.json({ error: 'who are you' }, 401)
+        }
+        await next()
+      })
+      .post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+    const error = await failure(checkRoute(app.fetch, { ...post, auth: { headers: bearer }, numRuns: 300, seed: 1 }))
+    // Any break that leaves the payload readable gets in: a changed character or extra ones in the signature
+    expect(error.message).toMatch(
+      /^POST \/orders let in a request with its authorization header (changed by one character|10,000 characters too long)\n/,
+    )
+  })
+
+  test('rejectStatus makes the statuses for broken credentials stricter', async () => {
+    const app = new Hono()
+      .use('/orders', bearerAuth({ token: 'good-token' }))
+      .post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+    const headers = { authorization: 'Bearer good-token' }
+    const error = await failure(checkRoute(app.fetch, { ...post, auth: { headers, rejectStatus: [401] } }))
+    expect(error.message).toMatch(
+      /^POST \/orders turned away a request with .+ with 400, not 401\. .*set auth\.rejectStatus\n/,
+    )
+  })
+
+  test('replay reruns an auth failure', async () => {
+    const first = await failure(checkRoute(orders().fetch, { ...post, auth: { headers: bearer } }))
+    expect(first.replay).toMatch(/^auth:/)
+    const again = await failure(
+      checkRoute(orders().fetch, { ...post, auth: { headers: bearer }, replay: first.replay }),
+    )
+    expect(again.message.split('\n')[0]).toBe(first.message.split('\n')[0])
+  })
 })

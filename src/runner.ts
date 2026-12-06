@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { ZodzillaError } from './internal.js'
 
-export type Pass = 'valid' | 'invalid'
+export type Pass = 'valid' | 'invalid' | 'auth'
 
 /** Thrown when a check finds an input the code mishandles. The message is the report; the fields are for tooling */
 export class CheckFailure extends Error {
@@ -54,8 +54,8 @@ export interface Settings {
 export interface Presentation {
   input: unknown
   rows: Note[]
-  /** Source for the `examples` line that keeps this input as a regression test */
-  pin: string
+  /** Source for the `examples` line that keeps this input as a regression test, where examples can */
+  pin?: string
 }
 
 export async function runPass<T>(
@@ -87,7 +87,7 @@ export async function runPass<T>(
     ...[...rows, ...verdict.notes].map(row),
     row(['found', `on run ${details.numRuns}${simplified}`]),
     row(['rerun just this', `replay: '${token}'`]),
-    row(['always test it', `examples: [${pin}]`]),
+    ...(pin === undefined ? [] : [row(['always test it', `examples: [${pin}]`])]),
   ]
   const { thrown } = verdict
   if (thrown !== undefined) {
@@ -119,7 +119,13 @@ export function parseReplay(token: string | undefined): Replay | undefined {
   if (token === undefined) return undefined
   const [pass, seed, ...path] = token.split(':')
   const steps = path.every((step) => /^\d+(\*\d+)?$/.test(step))
-  if ((pass !== 'valid' && pass !== 'invalid') || !seed || !/^-?\d+$/.test(seed) || !path.length || !steps) {
+  if (
+    (pass !== 'valid' && pass !== 'invalid' && pass !== 'auth') ||
+    !seed ||
+    !/^-?\d+$/.test(seed) ||
+    !path.length ||
+    !steps
+  ) {
     throw new ZodzillaError(`replay should be copied from a failure report, like 'valid:1234:0:0'; got '${token}'`)
   }
   return { pass, seed: Number(seed), path: expandPath(path) }
@@ -147,11 +153,14 @@ const expandPath = (steps: string[]) =>
     })
     .join(':')
 
-// zodzilla's own frames and fast-check's are noise in a report about the caller's code
+// zodzilla's own frames, fast-check's and Node's internals are noise in a report about the caller's code
 const ownDir = new URL('.', import.meta.url).pathname
 export const frames = (error: unknown): string[] =>
   error instanceof Error && error.stack
     ? error.stack
         .split('\n')
-        .filter((line) => /^\s+at /.test(line) && !line.includes(ownDir) && !line.includes('/fast-check/'))
+        .filter(
+          (line) =>
+            /^\s+at /.test(line) && !line.includes(ownDir) && !line.includes('/fast-check/') && !/[( ]node:/.test(line),
+        )
     : []

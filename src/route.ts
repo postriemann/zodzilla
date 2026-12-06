@@ -27,6 +27,17 @@ export interface RouteOptions<S extends Schema> extends Options {
    * request, for headers that change, like a token that expires or a signature
    */
   headers?: HeaderSource
+  /**
+   * The credentials the endpoint needs, sent with every request. With these, zodzilla also sends good bodies
+   * with the credentials missing or broken (cut short, changed by one character, under the wrong scheme),
+   * and those mustn't be let in (a 2xx or 3xx) or crash the endpoint
+   */
+  auth?: {
+    /** Credential headers, like { authorization: `Bearer ${token}` }, or a function that works them out for each request */
+    headers: HeaderSource
+    /** Statuses a request with missing or broken credentials must get. Default: any 4xx */
+    rejectStatus?: number[]
+  }
   /** Bodies to always try first, like the `always test it` line from an earlier failure */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
@@ -86,12 +97,14 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
   const rejectStatus = options.rejectStatus ?? [400, 422]
   const budget = options.maxRejections ?? 1000
 
-  const send = async (text: string): Promise<Reply> => {
-    const request = new Request(new URL(path, 'http://localhost'), {
-      method,
-      headers: { 'content-type': 'application/json', ...(await headersFrom(options.headers)) },
-      body: text,
-    })
+  // Credentials go with every request, unless the auth pass hands in broken ones
+  const send = async (text: string, credentials?: Record<string, string>): Promise<Reply> => {
+    const headers = {
+      'content-type': 'application/json',
+      ...(await headersFrom(options.headers)),
+      ...(credentials ?? (await headersFrom(options.auth?.headers))),
+    }
+    const request = new Request(new URL(path, 'http://localhost'), { method, headers, body: text })
     // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and
     // so the report can show what crashed and where
     const logged: unknown[] = []
@@ -176,6 +189,106 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
     presentBody,
     settings,
   )
+
+  if (!options.auth) return
+  const auth = options.auth
+  await runPass(
+    'auth',
+    fc.tuple(goodBodies, breaks),
+    [],
+    async ([text, broken]) => {
+      const { credentials, phrase } = breakCredentials(await headersFrom(auth.headers), broken)
+      const reply = await send(text, credentials)
+      const what = `a request with ${phrase}`
+      const notes: Note[] = [['credentials', phrase === 'no credentials' ? 'none' : phrase.replace(/^its /, '')]]
+      if ('error' in reply) throw new Verdict(`${subject} threw on ${what}`, { thrown: reply.error, notes })
+      const turnedAway = auth.rejectStatus
+        ? auth.rejectStatus.includes(reply.status)
+        : reply.status >= 400 && reply.status < 500
+      if (turnedAway) return
+      const headline =
+        reply.status < 400
+          ? `${subject} let in ${what}`
+          : reply.status >= 500
+            ? `${subject} returned ${reply.status} for ${what}, instead of turning it away`
+            : `${subject} turned away ${what} with ${reply.status}, not ${auth.rejectStatus?.join(' or ')}. ` +
+              "If that's on purpose, set auth.rejectStatus"
+      throw new Verdict(headline, {
+        notes: [...notes, ...replyNotes(reply)],
+        thrown: reply.logged,
+        thrownBy: 'Logged while handling it',
+      })
+    },
+    // A pinned body can't bring back broken credentials, so there's no `always test it` line
+    ([text]) => ({ ...presentBody({ text, value: JSON.parse(text) }), pin: undefined }),
+    settings,
+  )
+}
+
+// Ways to break credentials, first the one shrinking settles on: sending none at all
+const KINDS = [
+  'missing',
+  'empty',
+  'scheme only',
+  'wrong scheme',
+  'cut short',
+  'one changed',
+  'too long',
+  'random',
+] as const
+
+/** How to break credentials: which way, which header, where in it, and random text where needed */
+const breaks = fc.record({
+  kind: fc.constantFrom(...KINDS),
+  header: fc.nat(),
+  at: fc.nat(),
+  text: fc.string({ minLength: 1, maxLength: 40 }),
+})
+
+/**
+ * Credentials broken the way `broken` says, and a phrase for reports that says how without giving the
+ * credentials away
+ */
+function breakCredentials(
+  credentials: Record<string, string>,
+  broken: { kind: (typeof KINDS)[number]; header: number; at: number; text: string },
+): { credentials: Record<string, string>; phrase: string } {
+  const names = Object.keys(credentials)
+  if (broken.kind === 'missing' || !names.length) return { credentials: {}, phrase: 'no credentials' }
+  const name = names[broken.header % names.length]!
+  const value = credentials[name]!
+  // "Bearer abc" has a scheme; a cookie like "session=abc" doesn't
+  const [, scheme, schemed] = /^([A-Za-z][\w-]*) (\S+)$/.exec(value) ?? []
+  const token = schemed ?? value
+  const withToken = (t: string) => (scheme ? `${scheme} ${t}` : t)
+  const set = (to: string, how: string) => ({
+    credentials: { ...credentials, [name]: to },
+    phrase: `its ${name} header ${how}`,
+  })
+  const at = broken.at % Math.max(token.length, 1)
+  switch (broken.kind) {
+    case 'empty':
+      return set('', 'empty')
+    case 'scheme only':
+      if (scheme) return set(scheme, `set to just "${scheme}"`)
+      break
+    case 'wrong scheme':
+      if (scheme) {
+        const other = scheme.toLowerCase() === 'bearer' ? 'Basic' : 'Bearer'
+        return set(`${other} ${token}`, `using "${other}" instead of "${scheme}"`)
+      }
+      break
+    case 'one changed':
+      return set(
+        withToken(token.slice(0, at) + (token[at] === 'A' ? 'B' : 'A') + token.slice(at + 1)),
+        'changed by one character',
+      )
+    case 'too long':
+      return set(withToken(token + 'a'.repeat(10_000)), '10,000 characters too long')
+    case 'random':
+      return set(broken.text, 'replaced with random text')
+  }
+  return set(withToken(token.slice(0, at)), 'cut short')
 }
 
 /** Bodies the schema accepts, as JSON text. Each one is checked after a JSON round trip, since that's what the endpoint gets */
