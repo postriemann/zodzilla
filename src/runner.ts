@@ -122,7 +122,7 @@ export function requireSuccesses(
   found.add({ pass: 'valid', signature: 'minSuccesses', failure, location: callSite, runs: runs - succeeded })
 }
 
-interface Group {
+export interface Group {
   pass: Pass
   /** What makes another failure the same as this one */
   signature: string
@@ -150,6 +150,11 @@ export class Failures {
 
   has(pass: Pass) {
     return this.groups.some((group) => group.pass === pass)
+  }
+
+  /** What's been found, one group for each different way of failing */
+  get all(): readonly Group[] {
+    return this.groups
   }
 
   /** The signatures of failures found in `pass`, each with a way to count another run that failed like it */
@@ -198,6 +203,10 @@ export interface Settings {
   maxShrinks: number | undefined
   /** How many different ways of failing to find before stopping */
   maxFailures: number
+  /** When to stop starting new runs, as a Date.now() time */
+  deadline?: number | undefined
+  /** The `rerun just this` line for a replay token. Default: the replay option */
+  rerun?: ((token: string) => string) | undefined
 }
 
 /** maxFailures from the options, checked */
@@ -234,9 +243,9 @@ export async function runPass<T>(
   present: (value: T) => Presentation,
   settings: Settings,
   found: Failures,
-): Promise<void> {
-  const { replay, numRuns, maxShrinks = MAX_SHRINKS } = settings
-  if ((replay && replay.pass !== pass) || found.full) return
+): Promise<Ran> {
+  const { replay, numRuns, maxShrinks = MAX_SHRINKS, deadline } = settings
+  if ((replay && replay.pass !== pass) || found.full) return { runs: 0, interrupted: false }
   const { collecting } = found
   let seed = settings.seed
   // Runs up to this one have been seen in an earlier round, and either passed or failed in a known way
@@ -269,14 +278,17 @@ export async function runPass<T>(
         throw error
       }
     }
+    const left = deadline === undefined ? undefined : deadline - Date.now()
+    if (left !== undefined && left <= 0) return { runs: seen, interrupted: true }
     const details = await fc.check(fc.asyncProperty(arb, capped), {
       // Examples stay in when replaying: they're part of what the path counts
       examples: examples.map((example): [T] => [example]),
       ...(replay
         ? { seed: replay.seed, path: replay.path, endOnFailure: true }
         : { ...(numRuns === undefined ? {} : { numRuns }), ...(seed === undefined ? {} : { seed }) }),
+      ...(left === undefined ? {} : { interruptAfterTimeLimit: left }),
     })
-    if (!details.failed) return
+    if (!details.failed) return { runs: details.numRuns, interrupted: details.interrupted }
     const verdict = details.errorInstance
     // Anything else escaped from zodzilla or fast-check itself, so surface it untouched
     if (!(verdict instanceof Verdict) || !details.counterexample) throw verdict
@@ -290,7 +302,7 @@ export async function runPass<T>(
       '',
       ...[...rows, ...verdict.notes].map(row),
       row(['found', `on run ${details.numRuns}${simplified}`]),
-      row(['rerun just this', `replay: '${token}'`]),
+      row(['rerun just this', settings.rerun ? settings.rerun(token) : `replay: '${token}'`]),
       ...(pin === undefined ? [] : [row(['always test it', `examples: [${pin}]`])]),
     ]
     const { thrown } = verdict
@@ -307,10 +319,16 @@ export async function runPass<T>(
       location: location.length ? location : settings.callSite,
       runs: 1,
     })
-    if (!collecting || found.full) return
+    if (!collecting || found.full) return { runs: details.numRuns, interrupted: details.interrupted }
     seen = details.numRuns
     seed = details.seed
   }
+}
+
+/** How a pass went: how many runs it made, and whether it ran out of time first */
+export interface Ran {
+  runs: number
+  interrupted: boolean
 }
 
 /**

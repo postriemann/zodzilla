@@ -300,7 +300,7 @@ interface Kind {
 }
 
 const crashes = [TypeError, RangeError, ReferenceError, SyntaxError]
-const isCrash = (error: unknown) => crashes.some((kind) => error instanceof kind)
+export const isCrash = (error: unknown) => crashes.some((kind) => error instanceof kind)
 
 const PLAIN: Kind = { crashed: isCrash, zodError: causedByZod }
 
@@ -311,7 +311,7 @@ const TRPC: Kind = {
 }
 
 /** A TRPCError, known by its shape so zodzilla doesn't depend on @trpc/server */
-const isTrpcError = (error: unknown): error is Error & { code: string } =>
+export const isTrpcError = (error: unknown): error is Error & { code: string } =>
   error instanceof Error && error.name === 'TRPCError' && typeof (error as { code?: unknown }).code === 'string'
 
 function invalidHeadline(
@@ -333,7 +333,7 @@ export function allowed(allowErrors: SharedOptions<Schema>['allowErrors'], error
   return (allowErrors ?? []).some((kind) => error instanceof kind)
 }
 
-function causedByZod(error: unknown): boolean {
+export function causedByZod(error: unknown): boolean {
   // Bounded, in case of a cyclic cause chain
   for (let depth = 0; depth < 10 && error instanceof Error; depth++) {
     if (error instanceof $ZodError) return true

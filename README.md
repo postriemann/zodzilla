@@ -459,6 +459,65 @@ Only `method`, `path`, and a schema for at least one of `body`, `query` and `par
 - **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job. `ZODZILLA_SEED` and `ZODZILLA_NUM_RUNS` in the environment do the same for every check that doesn't set its own, so a nightly job can run `ZODZILLA_NUM_RUNS=5000 pnpm vitest` without changing any tests.
 - **Deep runs need more time.** Nested schemas can run at only a few hundred checks a second, so `numRuns` in the thousands can outlast Vitest's default 5 second timeout. Give that test a timeout of its own, as the third argument to `test` (`60_000`, say), or raise `testTimeout` in your Vitest config.
 
+## Fuzz a whole app
+
+`zz.check` and `zz.checkRoute` check one thing at a time. `zz.suite` checks a list of endpoints in one go, and keeps going when one fails, so adding an endpoint is one line:
+
+```ts
+import { type Endpoint, zz } from 'zodzilla'
+
+const endpoints: Endpoint[] = [
+  { name: 'orders.create', input: CreateOrder, call: (input) => orders.create(input) },
+  { name: 'orders.get', input: GetOrder, call: (input) => orders.get(input), kind: 'read' },
+  { name: 'notes.add', input: AddNote, call: (input) => notes.add(input) },
+]
+
+test('the whole app', () => zz.suite(endpoints), 120_000)
+```
+
+An endpoint is a name, a schema for its input, and a `call` that takes an input and makes the call. `kind: 'read'` marks one that can't change data, which only matters with [isolation](#tenants-and-isolation).
+
+Every call is sorted into one of six kinds, the same for every endpoint:
+
+| What happened                                                          | Kind                      |
+| ---------------------------------------------------------------------- | ------------------------- |
+| Threw a `ZodError`, or an error caused by one                          | `invalid`                 |
+| Threw a `TypeError`, `RangeError`, `ReferenceError` or `SyntaxError`   | `crash`                   |
+| Threw an error with a `status` or `statusCode`, or returned a response | by status, below          |
+| Threw a tRPC error                                                     | by code, below            |
+| Threw anything else                                                    | `refused`, with its class |
+| Returned anything else                                                 | `success`                 |
+
+A status of 2xx or 3xx is `success`, 401 and 403 `denied`, 404 `not-found`, 400 and 422 `invalid`, 5xx `crash`, and any other 4xx `refused`. tRPC's `UNAUTHORIZED` and `FORBIDDEN` are `denied`, `NOT_FOUND` is `not-found`, a `BAD_REQUEST` caused by a `ZodError` is `invalid`, `INTERNAL_SERVER_ERROR` is a `crash`, and any other code is `refused`. To sort an endpoint's calls your own way, give it `classify: (outcome) => ({ kind: … })`. `zz.classify` is the default, to build on.
+
+Good input must never crash. Bad input must be `invalid`, or `denied`, since an endpoint may check who's asking before it looks at the input. Anything else, `success` included, fails:
+
+```
+CheckFailure: 2 of 3 endpoints failed
+
+orders.note crashed on valid input
+
+  input            {"id":"00000000-0000-1000-8000-000000000000","qty":1,"note":""}
+  found            on run 1, then simplified 3 times
+  rerun just this  ZODZILLA_REPLAY='orders.note=valid:1:0*4'
+  ...
+
+orders.echo took invalid input: it classified as success
+...
+```
+
+Each endpoint keeps going after a failure, up to 10 different ones, so you see them all at once. `collect: false` stops each at its first. `ZODZILLA_REPLAY` with an endpoint's name reruns just that endpoint's failure, and runs no other endpoint.
+
+| Option                                       | What it's for                                                                                                                          |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `budgetMs`                                   | Caps the whole suite. Each endpoint gets an even share of the time that's left, so one that finishes early leaves its time to the rest |
+| `collect`                                    | `false` stops each endpoint at its first failure. Default `true`                                                                       |
+| `numRuns`, `seed`, `maxShrinks`, `overrides` | As for `zz.check`, for every endpoint                                                                                                  |
+
+An endpoint's own `options` take `numRuns`, `seed`, `overrides`, `extraKeys`, `maxRejections`, `maxDepth`, `maxShrinks`, `maxFailures` and `examples`, over the suite's.
+
+The suite resolves to a report: for each endpoint, how many runs it made of how many planned, what each call was sorted into, whether it ran short of time (`partial`), and whether no call ever succeeded (`neverSucceeded`), which usually means every call stopped at "not found". An endpoint zodzilla can't make input for, like one that takes a `z.custom()`, is `skipped`, with the reason, and the rest still run.
+
 ## Testing functions
 
 Not everything is an endpoint. `zz.check` does the same for any function that takes input you check with Zod:
@@ -683,24 +742,26 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 
 ## Reference
 
-|                                   |                                                                                                     |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `zz.checkRoute(handler, options)` | Check an endpoint                                                                                   |
-| `zz.check(fn, options)`           | Check a function                                                                                    |
-| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                             |
-| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                         |
-| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                    |
-| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                        |
-| `zz.valid(schema)`                | Generates values the schema accepts                                                                 |
-| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                                      |
-| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says           |
-| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`               |
-| `zz.mixIn(schema, values)`        | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }` |
-| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                                      |
-| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`         |
-| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                      |
-| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                                      |
-| `fc`                              | fast-check                                                                                          |
+|                                   |                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `zz.checkRoute(handler, options)` | Check an endpoint                                                                                       |
+| `zz.check(fn, options)`           | Check a function                                                                                        |
+| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                                 |
+| `zz.suite(endpoints, options)`    | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                               |
+| `zz.classify(outcome)`            | The default way a suite sorts a call: `success`, `denied`, `not-found`, `invalid`, `refused` or `crash` |
+| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                             |
+| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                        |
+| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                            |
+| `zz.valid(schema)`                | Generates values the schema accepts                                                                     |
+| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                                          |
+| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says               |
+| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`                   |
+| `zz.mixIn(schema, values)`        | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }`     |
+| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                                          |
+| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`             |
+| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                          |
+| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                                          |
+| `fc`                              | fast-check                                                                                              |
 
 A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 

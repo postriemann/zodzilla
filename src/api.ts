@@ -26,3 +26,16 @@ export {
   type StepOptions,
 } from './sequence.js'
 export type { Sentinel } from './leaks.js'
+export {
+  type ActorRef,
+  type Classification,
+  classify,
+  type Count,
+  type Endpoint,
+  type EndpointOptions,
+  type EndpointReport,
+  type OutcomeCounts,
+  suite,
+  type SuiteOptions,
+  type SuiteReport,
+} from './suite.js'
