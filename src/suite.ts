@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { type CheckOptions, type Outcome, causedByZod, isCrash, isTrpcError } from './check.js'
-import { type Schema, accepts, issueList, ZodzillaError } from './internal.js'
+import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
 import { type InvalidInput, describeInvalid, invalid } from './invalid.js'
 import { type Isolation, changes, idLike, mask, Redactor, translate } from './isolation.js'
 import { leaked } from './leaks.js'
@@ -62,6 +62,12 @@ export interface Endpoint {
   classify?: (outcome: Outcome) => Classification
   /** Whether a call can change data. Default 'write', which is always safe to assume */
   kind?: 'read' | 'write'
+  /**
+   * The input as the endpoint gets it, when it travels through something the schema doesn't model, like JSON or
+   * a query string. Good inputs are only sent if what arrives still fits the schema, and bad ones only if it
+   * still doesn't. Throwing means it can't be sent at all
+   */
+  received?: (input: unknown) => unknown
   options?: EndpointOptions
 }
 
@@ -469,6 +475,48 @@ function tallyOutcome(counts: OutcomeCounts, c: Classification) {
 
 const newCounts = (): OutcomeCounts => ({ success: 0, denied: 0, notFound: 0, invalid: 0, refused: {}, crash: 0 })
 
+/**
+ * Good inputs for an endpoint, kept to those that still fit its schema once they reach it, if it says how
+ * they travel
+ */
+function goodFor(endpoint: Endpoint, arb: fc.Arbitrary<unknown>, budget: number): fc.Arbitrary<unknown> {
+  const { received } = endpoint
+  if (!received) return arb
+  return budgetedFilter(
+    arb,
+    (value) => {
+      try {
+        return accepts(endpoint.input, received(value))
+      } catch {
+        return false
+      }
+    },
+    budget,
+    () =>
+      `Couldn't make good input for ${endpoint.name} that stays good on its way there: ${budget} in a row ` +
+      "stopped fitting the schema once received. That usually means it uses something the way in can't carry",
+  )
+}
+
+/** Bad inputs for an endpoint, kept to those that are still bad once they reach it */
+function badFor(endpoint: Endpoint, arb: fc.Arbitrary<InvalidInput>, budget: number): fc.Arbitrary<InvalidInput> {
+  const { received } = endpoint
+  if (!received) return arb
+  return budgetedFilter(
+    arb,
+    (bad) => {
+      try {
+        return !accepts(endpoint.input, received(bad.value))
+      } catch {
+        // Can't be sent at all, which is bad enough
+        return true
+      }
+    },
+    budget,
+    () => `Couldn't make bad input for ${endpoint.name} that stays bad on its way there`,
+  )
+}
+
 async function checkEndpoint(
   endpoint: Endpoint,
   options: SuiteOptions,
@@ -491,6 +539,7 @@ async function checkEndpoint(
   const watchesData = ownPass && (endpoint.kind ?? 'write') === 'write'
   const shared = ownPass ? actors.filter((actor) => actor !== attacker) : actors
   const planned = merged.numRuns ?? fc.readConfigureGlobal().numRuns ?? 100
+  const budget = merged.maxRejections ?? 1000
   const environment = fromEnvironment(name, merged)
   const settings: Settings = {
     subject: name,
@@ -585,7 +634,7 @@ async function checkEndpoint(
     if (shared.length) {
       ran = await runPass(
         'valid',
-        valid(endpoint.input, merged),
+        goodFor(endpoint, valid(endpoint.input, merged), budget),
         goodExamples,
         async (value) => {
           for (const actor of shared) {
@@ -606,7 +655,7 @@ async function checkEndpoint(
     let badRan: Ran = { runs: 0, interrupted: false }
     let badInputs: fc.Arbitrary<InvalidInput> | undefined
     try {
-      badInputs = invalid(endpoint.input, merged)
+      badInputs = badFor(endpoint, invalid(endpoint.input, merged), budget)
     } catch (error) {
       // A schema that accepts any value has no bad input to send
       if (!(error instanceof ZodzillaError)) throw error
@@ -665,6 +714,7 @@ async function checkEndpoint(
           judge,
           guard,
           watchesData,
+          budget,
         },
         deadline,
       )
@@ -704,6 +754,7 @@ async function attack(
     guard: Offline | undefined
     /** Whether to compare the victim's data before and after: not on reads */
     watchesData: boolean
+    budget: number
   },
   deadline: number | undefined,
 ): Promise<Ran> {
@@ -711,7 +762,7 @@ async function attack(
   const { attackerRef: attacker, victim } = isolation
   const { settings, found } = pass
   const fresh = await isolation.reseed()
-  const inputs = valid(endpoint.input, pass.making(fresh.ids))
+  const inputs = goodFor(endpoint, valid(endpoint.input, pass.making(fresh.ids)), pass.budget)
   const before = pass.watchesData ? await isolation.snapshot() : undefined
   const ran = await runPass(
     'attacker',

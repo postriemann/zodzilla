@@ -476,7 +476,7 @@ const endpoints: Endpoint[] = [
 test('the whole app', () => zz.suite(endpoints), 120_000)
 ```
 
-An endpoint is a name, a schema for its input, and a `call` that takes an input and makes the call. `kind: 'read'` marks one that can't change data, which only matters with [isolation](#tenants-and-isolation).
+An endpoint is a name, a schema for its input, and a `call` that takes an input and makes the call. `kind: 'read'` marks one that can't change data, which only matters with [isolation](#tenants-and-isolation). If an input travels through something its schema doesn't model on its way, like JSON, give the endpoint `received: (input) => …`, which returns the input as it arrives: good inputs are then only sent if they're still good once there, and bad ones only if they're still bad. The adapters below set it for you.
 
 Every call is sorted into one of six kinds, the same for every endpoint:
 
@@ -615,6 +615,37 @@ Queries are reads and mutations writes. Procedures are called through `appRouter
 | `include` | `(path, type) => boolean`, to check only some procedures                                                |
 
 zodzilla reads the router by its shape, so it doesn't need `@trpc/server` itself, and works with any tRPC 11 router.
+
+### An app with an OpenAPI document
+
+`zodzilla/openapi` makes an endpoint of every operation in an OpenAPI 3.0 or 3.1 document, from the JSON Schemas for its path parameters, query and JSON body:
+
+```ts
+import { fromOpenApi } from 'zodzilla/openapi'
+import spec from './openapi.json' with { type: 'json' }
+
+test('every operation', () =>
+  zz.suite(
+    fromOpenApi(spec, {
+      fetch: app.fetch, // or a zz.serve handler, or fetch itself with baseUrl
+      headers: (actor) => ({ authorization: `Bearer ${tokens[actor.name]}` }),
+    }),
+    { actors: { admin: null, member: null } },
+  ))
+```
+
+Each endpoint's input is `{ params, query, body }`, and its name is the method and path, like `GET /orders/{id}`. GET and HEAD are reads, and the rest writes. Responses are read by status, and a bad path parameter may get a 404 as well as a 400, since it may not match a route at all. An input only counts as good if it's still good once it's arrived: after its body has been through JSON, and its path and query through text, read back by the types the document gives them, as a server following the document would.
+
+| Option    | What it's for                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------- |
+| `fetch`   | Sends a `Request`: `app.fetch`, a [`zz.serve`](#your-framework) handler, or `fetch` with `baseUrl` |
+| `baseUrl` | Where requests go. Default `http://localhost`, for a handler that only looks at the path           |
+| `headers` | `(actor) => headers`, like each actor's credentials                                                |
+| `include` | `(method, path) => boolean`, to check only some operations                                         |
+
+Operations whose body isn't JSON, like a file upload, are left out with a warning that names them. Header and cookie parameters aren't generated: pass what's needed through `headers`. A query parameter goes as `name=value`, and a list as the name repeated, which is OpenAPI's default; other styles aren't supported yet.
+
+The JSON Schemas become Zod through `z.fromJSONSchema` when your Zod has it, as recent Zod 4 releases do. Without it, zodzilla uses its own converter, which knows types, `enum` and `const`, the string, number, array and object constraints, the `uuid`, `email`, `date-time`, `date` and `uri` formats, `oneOf`, `anyOf` and `allOf`, and `$ref`s, recursive ones included. It doesn't know `if`/`then`/`else`, `not`, `patternProperties`, `dependentSchemas` or `unevaluatedProperties`, and puts no rule on a field that uses them.
 
 ### Actors and access
 
@@ -927,28 +958,29 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 
 ## Reference
 
-|                                   |                                                                                                                   |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `zz.checkRoute(handler, options)` | Check an endpoint                                                                                                 |
-| `zz.check(fn, options)`           | Check a function                                                                                                  |
-| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                                           |
-| `zz.suite(endpoints, options)`    | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                                         |
-| `fromTrpc(router, options)`       | From `zodzilla/trpc`: an endpoint for every procedure of a tRPC router. See [A whole tRPC app](#a-whole-trpc-app) |
-| `zz.classify(outcome)`            | The default way a suite sorts a call: `success`, `denied`, `not-found`, `invalid`, `refused` or `crash`           |
-| `zz.idLike`                       | The default rule for which fields take the victim's ids, to build on                                              |
-| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                                       |
-| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                                  |
-| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                                      |
-| `zz.valid(schema)`                | Generates values the schema accepts                                                                               |
-| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                                                    |
-| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says                         |
-| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`                             |
-| `zz.mixIn(schema, values)`        | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }`               |
-| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                                                    |
-| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`                       |
-| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                                    |
-| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                                                    |
-| `fc`                              | fast-check                                                                                                        |
+|                                   |                                                                                                                                                            |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zz.checkRoute(handler, options)` | Check an endpoint                                                                                                                                          |
+| `zz.check(fn, options)`           | Check a function                                                                                                                                           |
+| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                                                                                    |
+| `zz.suite(endpoints, options)`    | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                                                                                  |
+| `fromTrpc(router, options)`       | From `zodzilla/trpc`: an endpoint for every procedure of a tRPC router. See [A whole tRPC app](#a-whole-trpc-app)                                          |
+| `fromOpenApi(document, options)`  | From `zodzilla/openapi`: an endpoint for every operation in an OpenAPI 3 document. See [An app with an OpenAPI document](#an-app-with-an-openapi-document) |
+| `zz.classify(outcome)`            | The default way a suite sorts a call: `success`, `denied`, `not-found`, `invalid`, `refused` or `crash`                                                    |
+| `zz.idLike`                       | The default rule for which fields take the victim's ids, to build on                                                                                       |
+| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                                                                                |
+| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                                                                           |
+| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                                                                               |
+| `zz.valid(schema)`                | Generates values the schema accepts                                                                                                                        |
+| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                                                                                             |
+| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says                                                                  |
+| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`                                                                      |
+| `zz.mixIn(schema, values)`        | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }`                                                        |
+| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                                                                                             |
+| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`                                                                |
+| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                                                                             |
+| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                                                                                             |
+| `fc`                              | fast-check                                                                                                                                                 |
 
 A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 

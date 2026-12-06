@@ -41,6 +41,10 @@
     "./trpc": {
       "types": "./dist/adapters/trpc.d.ts",
       "default": "./dist/adapters/trpc.js"
+    },
+    "./openapi": {
+      "types": "./dist/adapters/openapi.d.ts",
+      "default": "./dist/adapters/openapi.js"
     }
   },
   "publishConfig": {
