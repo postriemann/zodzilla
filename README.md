@@ -905,7 +905,11 @@ const records = await zz.runPlan(plan, async (step, input) => {
 
 ### Watching flows live
 
-`zodzilla/view` starts a page that shows flows as they're checked: each flow as a graph of its steps, with how each step's calls were sorted and how long they took, the latest run's calls, and what failed.
+`zodzilla/view` starts a page that shows flows as they're checked:
+
+- **The flow as a graph:** each step as a card, linked to the steps it refers to, with how its calls were sorted and their p95 time. A card lights up as each call reaches it.
+- **An inspector** for the step you click: its calls, success rate, crashes, p50, p95 and p99 times, a histogram of its times, how its calls were sorted, and its latest calls, with what each sent and got back.
+- **An event log** of every call as it happens, and a bar along the bottom with any failures.
 
 ```ts
 import { view } from 'zodzilla/view'
