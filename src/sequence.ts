@@ -381,7 +381,7 @@ function placer(takes: Matcher, pool: unknown[], picks: number[]): Placer {
 }
 
 /** Where in `value` the fields `takes` picks are, walking it along its schema */
-function locate(
+export function locate(
   schema: Schema,
   value: unknown,
   path: Path,
@@ -443,7 +443,7 @@ function locate(
 }
 
 /** `value` with `replacement` at `at`, copying only what's on the way there */
-function setAt(value: unknown, at: PropertyKey[], replacement: unknown): unknown {
+export function setAt(value: unknown, at: PropertyKey[], replacement: unknown): unknown {
   if (!at.length) return replacement
   const [key, ...rest] = at as [PropertyKey, ...PropertyKey[]]
   const container = value as Record<PropertyKey, unknown>

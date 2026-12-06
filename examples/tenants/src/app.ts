@@ -1,9 +1,10 @@
 import * as z from 'zod'
 
 // A small app shared by two tenants, acme and globex: orders, and notes on orders. With planted: true it has
-// two bugs on purpose. Adding a note finds the order by id alone, with no check that it's the caller's, so one
-// tenant can attach a note to another's order and read the order back. And creating an order forgets to check
-// the caller is an admin.
+// three bugs on purpose. Adding a note finds the order by id alone, with no check that it's the caller's, so one
+// tenant can attach a note to another's order and read the order back. Creating an order forgets to check the
+// caller is an admin. And renaming an order crashes on a name with a double space, which only an order that
+// exists reaches.
 
 export interface User {
   tenant: string
@@ -15,6 +16,7 @@ interface Order {
   tenant: string
   customer: string
   total: number
+  initials?: string
 }
 
 interface Note {
@@ -37,6 +39,7 @@ export const CreateOrder = z.object({ customer: z.string().min(1).max(40), total
 export const GetOrder = z.object({ id: z.uuid() })
 export const AddNote = z.object({ orderId: z.uuid(), text: z.string().max(200) })
 export const GetNote = z.object({ id: z.uuid() })
+export const UpdateOrder = z.object({ id: z.uuid(), customer: z.string().min(1).max(40) })
 
 export function createApp({ planted }: { planted: boolean }) {
   const orders = new Map<string, Order>()
@@ -61,6 +64,16 @@ export function createApp({ planted }: { planted: boolean }) {
     },
     getOrder(input: unknown, user: User) {
       return ownOrder(user, GetOrder.parse(input).id)
+    },
+    updateOrder(input: unknown, user: User) {
+      const { id, customer } = UpdateOrder.parse(input)
+      mustWrite(user)
+      const order = ownOrder(user, id)
+      const words = customer.split(' ')
+      // The bug: an empty word, from two spaces in a row, has no first letter
+      order.initials = (planted ? words : words.filter(Boolean)).map((word) => word[0]!.toUpperCase()).join('')
+      order.customer = customer
+      return order
     },
     addNote(input: unknown, user: User) {
       const { orderId, text } = AddNote.parse(input)

@@ -75,7 +75,7 @@ describe('isolation', () => {
 
   test('seeds before the suite and before each attacker pass', async () => {
     const { endpoints, options, seeds } = setup(false)
-    await zz.suite(endpoints, { ...options, numRuns: 10 })
+    await zz.suite(endpoints, { ...options, numRuns: 10, sequences: false })
     expect(seeds()).toBe(1 + endpoints.length)
   })
 

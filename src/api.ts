@@ -37,9 +37,12 @@ export {
   type EndpointReport,
   type GroupReport,
   type OutcomeCounts,
+  type Reach,
+  type SequencesReport,
   suite,
   type SuiteOptions,
   type SuiteReport,
 } from './suite.js'
 export { idLike, type Isolation } from './isolation.js'
 export { OfflineError } from './offline.js'
+export { type Flow, idsOf } from './flows.js'

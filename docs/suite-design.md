@@ -6,7 +6,7 @@
 2. It finds the bugs that matter, like one tenant reading or changing another's data, or a permission gap, as well as crashes.
 3. It gets past "not found".
 
-This document covers the first milestone: the suite runner, actors, the isolation check, the offline guard, and the report. It says where the design moves away from the brief, and why. Discovery adapters (`zodzilla/trpc`, `zodzilla/openapi`) and call sequences come after review.
+This document covers the suite runner, actors, the isolation check, the offline guard and the report, then the discovery adapters (`zodzilla/trpc`, `zodzilla/openapi`) and call sequences. It says where the design moves away from the brief, and why.
 
 zodzilla stays framework-agnostic. The suite knows nothing about any framework. It recognises errors and responses by their shape, and adapters can supply their own rules.
 
@@ -220,3 +220,40 @@ interface SuiteReport {
 ```
 
 `outcomes` is by actor. `neverSucceeded` flags an endpoint where no actor ever got `success`, which usually means every call stopped at "not found". `version` changes only when a field's meaning changes or one is removed.
+
+## Discovery adapters
+
+Both live under their own subpath exports, so the core never loads them, and neither imports its framework at runtime.
+
+### `zodzilla/trpc`
+
+`fromTrpc(router, { context?, call?, include? })` reads `router._def.procedures`, a flat record of procedures by path in tRPC v11. Queries are reads and mutations writes. Chained `.input()` objects merge with `.extend`, and anything else with `z.intersection`, which is how tRPC combines what they parse. A procedure without an input gets `z.unknown()`, so it gets no bad input. Subscriptions and non-Zod parsers are left out with one warning that names them.
+
+**Change from the brief:** `call` is optional. By default, an actor's context is its tRPC context, and procedures are called through `router.createCaller`, so the setup is `zz.suite(fromTrpc(router), { actors })`. The tRPC classifier the brief describes is the core's default, which already knows tRPC errors by shape, so the adapter adds none of its own.
+
+### `zodzilla/openapi`
+
+`fromOpenApi(document, { fetch, baseUrl?, headers?, include? })` makes one endpoint per operation, with input `{ params, query, body }`. JSON Schemas go through `z.fromJSONSchema` where Zod has it, after OpenAPI's `nullable` and `#/components/schemas` refs are rewritten as plain JSON Schema. Where it doesn't, zodzilla's own converter handles the common subset, and the README lists its gaps.
+
+**Addition:** endpoints gain `received`, the input as it arrives. Without it, a `Date` in a body, which JSON turns into a valid string, or an empty list in a query, which disappears, counts as bad input the server let through. The suite keeps good inputs only if they're still good on arrival, and bad ones only if they're still bad. The OpenAPI adapter reads query and path text back by the types the document gives them, as a server following the document would. A request whose path parameter breaks its schema may get a 404, since it may not match a route.
+
+## Call sequences
+
+```ts
+interface Endpoint {
+  produces?: Record<string, (output: unknown) => readonly unknown[]> // kind → ids from a successful result
+  consumes?: Record<string, string> // input path → kind
+}
+```
+
+**Inference.** Without them, a call gives the `id` in what it returns, or in a list's items, as the kind its name is about (`orders.create`, `POST /orders` → `order`), and fields called `id`, `orderId`, `order_id` or `orderIds` take ids. That makes sequences work with no setup for conventional tRPC routers and REST paths.
+
+**Runs.** Each run is made as one actor, and is a list of groups: a single step, or a chain that makes the ids its last step takes, recursively. Chains are three times as likely as single steps, because random steps rarely put a create before a get: on the tenants example, single steps alone lifted calls past "not found" from 33% to 38%, and chains to about 80%. A field that takes an id gets one from earlier in the run four times in five.
+
+**Change from the brief:** runs are zodzilla's own arrays rather than `fc.commands`. There's no model of the app's state to check against, which is what `fc.commands` is for, and zodzilla's arrays already shrink by taking out halves, so a failing run simplifies to the calls it needs.
+
+**On by default** when some endpoint makes a kind of id without taking one, a creator or a list, and another endpoint takes that kind. Otherwise the runs would only repeat the single calls.
+
+**Isolation.** Before the attacker's runs, the victim runs a seeding sequence: each endpoint that can write, twice, feeding each its own ids. The ids it makes become the attacker's, by kind, along with `foreignIds`. The attacker's runs get their own pass between snapshots of the victim's data, and a change is found and simplified run by run, as for single calls.
+
+**Reach.** `pastNotFound` is the share of good calls that didn't stop at "not found", per endpoint and for the suite, as single calls and in runs. The attacker's calls are left out, since it means to miss with the victim's ids.

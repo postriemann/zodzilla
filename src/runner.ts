@@ -38,6 +38,8 @@ export class Verdict extends Error {
   readonly kind: string
   /** Who the call was made as, in a suite */
   readonly actor: string | undefined
+  /** Which endpoint failed, in a suite's sequences */
+  readonly where: string | undefined
 
   constructor(
     headline: string,
@@ -47,7 +49,8 @@ export class Verdict extends Error {
       notes = [],
       kind,
       actor,
-    }: { thrown?: unknown; thrownBy?: string; notes?: Note[]; kind?: string; actor?: string },
+      where,
+    }: { thrown?: unknown; thrownBy?: string; notes?: Note[]; kind?: string; actor?: string; where?: string },
   ) {
     super(headline)
     this.thrown = thrown
@@ -55,6 +58,7 @@ export class Verdict extends Error {
     this.notes = notes
     this.kind = kind ?? headline
     this.actor = actor
+    this.where = where
   }
 }
 
@@ -148,6 +152,8 @@ export interface Group {
   error?: ErrorIdentity | undefined
   /** Who the call was made as, in a suite */
   actor?: string | undefined
+  /** Which endpoint failed, in a suite's sequences */
+  where?: string | undefined
   failure: CheckFailure
   /** The stack for the report: where the code threw, or the check call */
   location: string[]
@@ -340,6 +346,7 @@ export async function runPass<T>(
       kind: verdict.kind,
       error: identify(thrown),
       actor: verdict.actor,
+      where: verdict.where,
       failure,
       location: location.length ? location : settings.callSite,
       runs: 1,

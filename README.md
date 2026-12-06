@@ -567,10 +567,14 @@ Each endpoint keeps going after a failure, up to 10 different ones, so you see t
         "acme-admin": { "success": 31, "denied": 0, "notFound": 69, "invalid": 100, "refused": {}, "crash": 0 },
       },
       "neverSucceeded": false,
+      // the share of good calls that didn't stop at "not found"
+      "pastNotFound": { "singleCalls": 0.31, "sequences": 0.86 },
       // "partial": "ran 41 of 100 good inputs … before running out of time", when it did
       // "skipped": "Can't generate values for …", when it couldn't run at all
     },
   ],
+  "sequences": { "runs": { "ran": 100, "planned": 100 }, "attacker": { "ran": 100, "planned": 100 } },
+  "pastNotFound": { "singleCalls": 0.2, "sequences": 0.82 },
 }
 ```
 
@@ -580,6 +584,7 @@ To rerun a group's example, set `ZODZILLA_REPLAY` to `<repro.endpoint>=<repro.re
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `actors`, `access`                           | Who calls are made as, and what each may do. See [Actors and access](#actors-and-access)                                               |
 | `isolation`                                  | One tenant attacking another. See [Tenants and isolation](#tenants-and-isolation)                                                      |
+| `sequences`                                  | `false` turns off runs of calls, and `{ maxSteps }` caps their length. See [Getting past "not found"](#getting-past-not-found)         |
 | `budgetMs`                                   | Caps the whole suite. Each endpoint gets an even share of the time that's left, so one that finishes early leaves its time to the rest |
 | `offline`, `allowHosts`                      | `offline: false` lets calls reach other hosts. `allowHosts` lists the ones that may. See [Staying offline](#staying-offline)           |
 | `report`                                     | `{ json: path }` or `{ json: (report) => … }`. See [The JSON report](#the-json-report)                                                 |
@@ -669,6 +674,35 @@ Every good input goes to every actor, so the suite makes as many inputs as `zz.c
 - `'any'`, the default: either is fine. Use it where permission depends on the input, like who owns the record.
 
 Bad input goes to one actor, the first that's `'allowed'`, since turning bad input away rarely depends on who's asking.
+
+### Getting past "not found"
+
+Made-up ids never match anything, so most calls about one thing, like getting, updating or deleting an order, stop at "not found", and the code after the lookup never runs. So after checking each endpoint on its own, a suite makes random runs of calls in which the ids earlier calls gave go into later ones: create an order, then get it, rename it, and add a note to it.
+
+zodzilla works out which ids go where from names. A call that succeeds gives the `id` in what it returns, or in each item of a list it returns, as the kind of thing its name is about: `orders.create` and `POST /orders` give an `order`. A field called `id` takes the kind its own endpoint is about, and one called `orderId` or `order_id`, or a list called `orderIds`, takes an `order`. Most runs are built as chains, so a call comes after calls that make what it takes: `notes.get` after `notes.add`, after `orders.create`. Four times in five, a field that takes an id gets one from earlier in the run, and the fifth keeps its made-up value.
+
+Where names don't say, tell it on the endpoint:
+
+```ts
+{ name: 'billing.raise', input: Raise, call: raise, produces: { invoice: (out) => [out.reference] } },
+{ name: 'billing.pay', input: Pay, call: pay, consumes: { invoiceRef: 'invoice' } },
+```
+
+Runs check each call as a single call would be checked, and a failure shows the whole run, simplified down to the calls it needs:
+
+```
+orders.update crashed on valid input, at step 2 of 2
+
+  1. orders.create  {"customer":"a","total":0}   gave "0b0e2c3a-…"
+  2. orders.update  {"id":"0b0e2c3a-…","customer":"  "}
+  rerun just this  ZODZILLA_REPLAY='sequences=sequence:…'
+```
+
+That's the third bug in the [tenants example](examples/tenants), which no single call reaches. With `isolation`, the victim first makes a couple of each thing it can, and the attacker's runs get those ids too, by kind, along with `foreignIds`, in a pass of their own between snapshots of the victim's data.
+
+The report says how far calls got: `pastNotFound` is the share of good calls that didn't stop at "not found", as single calls and in runs, for each endpoint and for the suite, leaving out the attacker, which means to miss. On the tenants example with two admins, 20% of calls got past "not found" as single calls, and about 82% in runs, with reads going from none to about 70%.
+
+Runs are on when some endpoint makes a kind of id without taking one, like `orders.create`, and another takes it. `sequences: false` turns them off, and `sequences: { maxSteps }` caps a run's length, 10 by default. For hand-picked steps, see [sequences](#getting-past-not-found-with-sequences) with `zz.sequence`.
 
 ### Tenants and isolation
 
