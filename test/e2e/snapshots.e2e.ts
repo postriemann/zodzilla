@@ -80,6 +80,29 @@ describe('the page, page by page', () => {
     await matchScreenshot(page, 'failure')
   })
 
+  test('the endpoints, with what each takes and makes', async () => {
+    const page = await scripted('#endpoints')
+    expect(await structure(page, 'main')).toMatchSnapshot()
+    await matchScreenshot(page, 'endpoints')
+  })
+
+  test('the flows, with their steps', async () => {
+    const page = await scripted('#flows')
+    expect(await structure(page, 'main')).toMatchSnapshot()
+    await matchScreenshot(page, 'flows')
+  })
+
+  test('a flow before it has run', async () => {
+    const page = await scripted('#check/read%20a%20renamed%20item', { events: false })
+    expect(await structure(page, 'main')).toMatchSnapshot()
+    await matchScreenshot(page, 'definition')
+  })
+
+  test('an endpoint before it has run', async () => {
+    const page = await scripted('#check/items.update', { events: false })
+    expect(await structure(page, 'main')).toMatchSnapshot()
+  })
+
   test('the overview, in the light theme', async () => {
     const page = await scripted('', { colorScheme: 'light' })
     await matchScreenshot(page, 'overview-light')

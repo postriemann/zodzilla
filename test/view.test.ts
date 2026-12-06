@@ -206,25 +206,41 @@ describe('choosing checks in the page', () => {
       checks: { flows: [notes()], endpoints: itemEndpoints(), options: { actors: { owner: {}, guest: {} } } },
     })
     const catalog = await (await fetch(`${live.url}catalog`)).json()
+    // A flow comes with its shape, to show before it runs, and as a spec, to copy into the editor
     expect(catalog.flows).toEqual([
       {
         name: 'notes',
-        steps: [
-          { step: 1, endpoint: 'notes.create' },
-          { step: 2, endpoint: 'notes.get' },
-        ],
+        source: 'code',
         editable: false,
+        steps: [
+          { step: 1, endpoint: 'notes.create', as: 'owner', expect: 'any', after: [] },
+          { step: 2, endpoint: 'notes.get', as: 'owner', expect: 'success', after: [1] },
+        ],
+        spec: {
+          name: 'notes',
+          steps: [
+            { endpoint: 'notes.create', input: {} },
+            { endpoint: 'notes.get', expect: 'success', input: { id: { $ref: { step: 1, path: ['id'] } } } },
+          ],
+        },
       },
     ])
+    // An endpoint comes with what it takes and the ids it makes for others, and whether it changes anything
     expect(catalog.endpoints).toEqual([
       {
         name: 'items.create',
         resource: 'item',
+        kind: 'write',
+        makes: ['item'],
+        takes: [],
         fields: [{ name: 'name', type: 'string', optional: false, idLike: false }],
       },
       {
         name: 'items.get',
         resource: 'item',
+        kind: 'write',
+        makes: [],
+        takes: [{ field: 'id', kind: 'item' }],
         fields: [{ name: 'id', type: 'uuid string', optional: false, idLike: true, kind: 'item' }],
       },
     ])
@@ -386,11 +402,12 @@ describe('making flows in the page', () => {
     expect(catalog.flows).toEqual([
       {
         name: 'make then read',
-        steps: [
-          { step: 1, endpoint: 'items.create' },
-          { step: 2, endpoint: 'items.get' },
-        ],
+        source: 'page',
         editable: true,
+        steps: [
+          { step: 1, endpoint: 'items.create', as: 'anyone', expect: 'any', after: [] },
+          { step: 2, endpoint: 'items.get', as: 'anyone', expect: 'success', after: [1] },
+        ],
         spec,
       },
     ])

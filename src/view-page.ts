@@ -334,6 +334,43 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
 .empty-note { color: var(--muted); padding: 24px 0; }
 .lede { color: var(--muted); margin: 4px 0 18px; max-width: 900px; }
 
+/* Flows and endpoints */
+.listbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.listbar .input { width: 320px; max-width: 100%; font-size: 12px; padding: 5px 8px; }
+.listbar .chips { padding: 0; }
+.table th.pick, .table td.pick { width: 30px; padding-right: 0; }
+.table tbody tr.grouprow { cursor: default; }
+.table tbody tr.grouprow td, .table tbody tr.grouprow:hover td { background: var(--panel-2); font-size: 11.5px; padding-top: 5px; padding-bottom: 5px; }
+.table td.ins { color: var(--text-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.table.plain tbody tr { cursor: default; }
+.table.plain tbody tr:hover td { background: none; }
+.faint { color: var(--faint); }
+.idchip { display: inline-block; font: 600 10.5px var(--mono); border: 1px solid; border-radius: 3px; padding: 0 5px; margin-right: 4px; }
+.idchip.takes { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 40%, transparent); }
+.idchip.makes { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, transparent); }
+.linkline { display: grid; gap: 2px; margin-bottom: 8px; font-size: 12px; }
+.linkline:last-child { margin-bottom: 0; }
+.linkrow { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; }
+.link.mono { font: 12px var(--mono); }
+.flowlist { display: grid; gap: 10px; }
+.flowcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 12px; cursor: pointer; }
+.flowcard:hover { border-color: var(--line-2); }
+.flowcard.failed { box-shadow: inset 3px 0 var(--crash); }
+.fhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fhead .fname { background: none; border: 0; padding: 0; cursor: pointer; font: 600 13px var(--mono); color: var(--text); }
+.fhead .fname:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fhead .fmeta { font: 11.5px var(--mono); color: var(--muted); }
+.fhead .acts { margin-left: auto; display: flex; gap: 6px; }
+.chain { list-style: none; margin: 10px 0 0 22px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 0; align-items: center; }
+.chain li { display: inline-flex; align-items: center; }
+.chain li + li::before { content: "→"; color: var(--faint); margin: 0 7px; }
+.cstep { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 8px; font: 12px var(--mono); background: var(--panel-2); }
+.cstep .n { font-weight: 600; color: var(--muted); font-size: 10.5px; }
+.cstep .as { color: var(--muted); font-size: 11px; }
+.cstep .ex { font: 600 9.5px var(--mono); color: var(--accent-2); letter-spacing: .04em; }
+.cstep.ok { border-color: color-mix(in srgb, var(--success) 50%, transparent); }
+.cstep.failed { border-color: var(--crash); background: var(--crash-soft); }
+
 /* Overlays */
 .overlay { position: fixed; inset: 0; background: rgba(5,8,12,.55); display: grid; place-items: start center; padding-top: 12vh; z-index: 20; }
 :root[data-theme="light"] .overlay { background: rgba(20,24,32,.25); }
@@ -693,6 +730,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   var shownInAddress = null
   function addressOf() {
     if (pageName === 'check' && openName) return '#check/' + encodeURIComponent(openName)
+    if (pageName === 'flows' || pageName === 'endpoints') return '#' + pageName
     if (pageName === 'failures') return '#failures' + (failureKey ? '/' + encodeURIComponent(failureKey) : '')
     if (pageName === 'edit') return draft && draft.original ? '#edit/' + encodeURIComponent(draft.original) : '#new'
     return ''
@@ -710,6 +748,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var rest = slash === -1 ? '' : decodeURIComponent(hash.slice(slash + 1))
     if (head === 'check') { pageName = 'check'; openName = rest }
     else if (head === 'failures') { pageName = 'failures'; failureKey = rest || null }
+    else if (head === 'flows' || head === 'endpoints') pageName = head
     else if (head === 'new') { pageName = 'edit'; startEditing(null); editorDirty = true }
     else if (head === 'edit') { pageName = 'edit'; startEditing(rest); editorDirty = true }
     else if (hash) { pageName = 'check'; openName = decodeURIComponent(hash) }
@@ -734,11 +773,12 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var input = {}
     var info = endpointInfo(endpoint)
     if (!info) return input
-    info.fields.forEach(function (field) {
-      if (!field.idLike || !field.kind) return
+    var wanted = (info.takes || []).slice()
+    info.fields.forEach(function (field) { if (field.idLike && field.kind && !wanted.some(function (t) { return t.field === field.name })) wanted.push({ field: field.name, kind: field.kind }) })
+    wanted.forEach(function (t) {
       for (var j = index - 1; j >= 0; j--) {
         var earlier = endpointInfo(draft.spec.steps[j].endpoint)
-        if (earlier && earlier.resource === field.kind) { input[field.name] = { $ref: { step: j + 1, path: ['id'] } }; return }
+        if (earlier && ((earlier.makes || []).indexOf(t.kind) !== -1 || earlier.resource === t.kind)) { input[t.field] = { $ref: { step: j + 1, path: ['id'] } }; return }
       }
     })
     return input
@@ -779,7 +819,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     holder.textContent = ''
     var spec = specToSave()
     var graphBox = add(el('div', { class: 'box' }), add(el('div', { class: 'box-title' }), el('span', {}, 'Preview'), el('span', {}, spec.steps.length + (spec.steps.length === 1 ? ' step' : ' steps'))))
-    var preview = { name: spec.name, steps: spec.steps.map(function (step, i) {
+    var preview = { name: spec.name, preview: true, steps: spec.steps.map(function (step, i) {
       var after = []
       Object.keys(step.input || {}).forEach(function (k) { var r = isRef(step.input[k]); if (r && after.indexOf(r.$ref.step) === -1) after.push(r.$ref.step) })
       return { step: i + 1, endpoint: step.endpoint || '(pick an endpoint)', as: step.as || (catalog.actors || ['anyone'])[0], expect: step.expect || 'any', after: after }
@@ -989,6 +1029,316 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   }
 
 
+  // Flows and Endpoints: what the view was given, to read before running it, and how it did after
+  var listFilter = { flows: '', endpoints: '', kind: 'all', status: 'all' }
+  function catalogFlow(name) { return catalog.flows.filter(function (f) { return f.name === name })[0] }
+  // The page a check belongs under: its own list, or the overview for chains and checks the view only watched
+  function sectionOf(name) { return catalogFlow(name) ? 'flows' : endpointInfo(name) ? 'endpoints' : 'overview' }
+  var SECTIONS = { overview: 'Overview', flows: 'Flows', endpoints: 'Endpoints' }
+  function lastResult(name) {
+    var check = checks[name]
+    if (!check || check.status === 'idle') return null
+    return { check: check, totals: totals(check), p95: percentile(allTimes(check), .95) }
+  }
+  function pickBox(name) {
+    var box = el('input', { type: 'checkbox', 'aria-label': 'Select ' + name })
+    box.checked = !!selected[name]
+    box.onclick = function (e) { e.stopPropagation(); selected[name] = box.checked; keep(); sideDirty = true; schedule() }
+    return box
+  }
+  function chipGroup(label, options, current, counts, set) {
+    var group = el('div', { class: 'chips', role: 'group', 'aria-label': label })
+    options.forEach(function (o) {
+      var b = el('button', { class: 'chip', type: 'button', 'aria-pressed': String(current === o[0]) })
+      add(b, document.createTextNode(o[1] + ' '), el('span', { class: 'n' }, num(counts[o[0]] || 0)))
+      b.onclick = function () { set(o[0]); schedule() }
+      group.appendChild(b)
+    })
+    return group
+  }
+  function filterInput(what, label, placeholder) {
+    var input = el('input', { class: 'input', type: 'search', value: listFilter[what], placeholder: placeholder, 'aria-label': label, 'data-keep': what + '-filter' })
+    input.addEventListener('input', function () { listFilter[what] = input.value; schedule() })
+    input.addEventListener('keydown', function (e) { if (e.key === 'Escape' && input.value) { e.stopPropagation(); input.value = ''; listFilter[what] = ''; schedule() } })
+    return input
+  }
+
+  function endpointMatches(e, q) {
+    if (!q) return true
+    var text = [e.name, e.kind].concat(e.fields.map(function (f) { return f.name }), e.takes.map(function (t) { return t.kind }), e.makes).join(' ').toLowerCase()
+    return q.split(/\\s+/).every(function (word) { return text.indexOf(word) !== -1 })
+  }
+  function renderEndpoints(main) {
+    main.textContent = ''
+    var page = el('div', { class: 'page' })
+    main.appendChild(page)
+    var all = catalog.endpoints
+    var byText = all.filter(function (e) { return endpointMatches(e, listFilter.endpoints.trim().toLowerCase()) })
+    var byKind = byText.filter(function (e) { return listFilter.kind === 'all' || e.kind === listFilter.kind })
+    var shown = byKind.filter(function (e) { return listFilter.status === 'all' || statusOf(e.name) === listFilter.status })
+    var picked = all.filter(function (e) { return selected[e.name] }).map(function (e) { return e.name })
+    var groups = {}
+    all.forEach(function (e) { groups[groupOf(e.name)] = true })
+    var nGroups = Object.keys(groups).length, reads = all.filter(function (e) { return e.kind === 'read' }).length
+    var sub = el('div', { class: 'sub' }, num(all.length) + ' endpoints in ' + num(nGroups) + (nGroups === 1 ? ' group' : ' groups') + ' · ' + num(reads) + ' read, ' + num(all.length - reads) + ' write')
+    var some = picked.length ? ' ' + picked.length : ''
+    page.appendChild(pagehead('Endpoints', sub, [
+      button('Run' + some + ' one at a time', { class: 'btn primary', disabled: !picked.length, title: 'Each picked endpoint on its own: good input that mustn’t crash it, then bad input it must turn away' }, function () { startRun([], picked, 'single') }),
+      button('Run' + some + ' as chains', { disabled: !picked.length, title: 'The picked endpoints together, in random chains where each call can use ids earlier calls made' }, function () { startRun([], picked, 'chains') }),
+      button('New flow from' + (picked.length ? ' these' : ' them'), { disabled: !picked.length, title: 'A flow that calls them in turn, after steps that make the ids they take' }, function () { flowFrom(picked) }),
+    ]))
+    page.appendChild(el('p', { class: 'lede' }, 'Pick endpoints to run them. One at a time, each gets made-up input from its schema. Endpoints that take ids rarely get past “not found” on their own: run them as chains, or start a flow from them, which makes the ids first.'))
+    var kinds = { all: byText.length }, statuses = { all: byKind.length }
+    byText.forEach(function (e) { kinds[e.kind] = (kinds[e.kind] || 0) + 1 })
+    byKind.forEach(function (e) { var s = statusOf(e.name); statuses[s] = (statuses[s] || 0) + 1 })
+    page.appendChild(add(el('div', { class: 'listbar' }),
+      filterInput('endpoints', 'Filter endpoints', 'Filter by name, field or kind of id'),
+      chipGroup('Reads or writes', [['all', 'All'], ['read', 'Read'], ['write', 'Write']], listFilter.kind, kinds, function (v) { listFilter.kind = v }),
+      chipGroup('Status', [['all', 'Any'], ['failed', 'Failed'], ['passed', 'Passed'], ['not-run', 'Not run']], listFilter.status, statuses, function (v) { listFilter.status = v })))
+    var table = el('table', { class: 'table', id: 'endpoint-table' })
+    var head = el('tr')
+    var every = el('input', { type: 'checkbox', 'aria-label': 'Select every endpoint shown', disabled: !shown.length })
+    every.checked = shown.length > 0 && shown.every(function (e) { return selected[e.name] })
+    every.onclick = function () { shown.forEach(function (e) { selected[e.name] = every.checked }); keep(); sideDirty = true; schedule() }
+    head.appendChild(add(el('th', { class: 'pick' }), every))
+    ;['Endpoint', 'Kind', 'Input', 'Takes', 'Makes', 'Status', 'Calls', 'p95 ms'].forEach(function (h) { head.appendChild(el('th', {}, h)) })
+    table.appendChild(add(el('thead'), head))
+    var body = el('tbody')
+    var byGroup = {}
+    shown.forEach(function (e) { var g = groupOf(e.name); (byGroup[g] = byGroup[g] || []).push(e) })
+    Object.keys(byGroup).sort().forEach(function (name) {
+      var members = byGroup[name]
+      var box = el('input', { type: 'checkbox', 'aria-label': 'Select every endpoint in ' + name })
+      box.checked = members.every(function (e) { return selected[e.name] })
+      box.onclick = function () { members.forEach(function (e) { selected[e.name] = box.checked }); keep(); sideDirty = true; schedule() }
+      var failed = members.filter(function (e) { return statusOf(e.name) === 'failed' }).length
+      body.appendChild(add(el('tr', { class: 'grouprow' }), add(el('td', { class: 'pick' }), box),
+        add(el('td', { colspan: '8' }), el('b', {}, name), el('span', { class: 'muted' }, ' ' + members.length), failed ? el('span', { class: 'bad' }, ' · ' + failed + ' failed') : null)))
+      members.forEach(function (e) { body.appendChild(endpointRow(e, name)) })
+    })
+    table.appendChild(body)
+    page.appendChild(add(el('div', { class: 'card' }), table))
+    if (!shown.length) {
+      var clear = el('button', { class: 'link', type: 'button' }, 'Show them all')
+      clear.onclick = function () { listFilter.endpoints = ''; listFilter.kind = 'all'; listFilter.status = 'all'; schedule() }
+      page.appendChild(add(el('p', { class: 'empty-note' }), document.createTextNode(all.length ? 'No endpoint matches. ' : 'The view wasn’t given any endpoints. '), all.length ? clear : null))
+    }
+  }
+  function endpointRow(e, group) {
+    var r = lastResult(e.name), status = statusOf(e.name)
+    var tr = el('tr', { class: 'ep', tabindex: '0' })
+    var short = e.name.indexOf(group + '.') === 0 ? e.name.slice(group.length + 1) : null
+    var name = short ? add(el('td', { class: 'name' }), el('span', { class: 'faint' }, group + '.'), document.createTextNode(short)) : el('td', { class: 'name' }, e.name)
+    var fields = el('td', { class: 'ins', title: e.fields.map(function (f) { return f.name + (f.optional ? '?' : '') + ': ' + f.type }).join('\\n') },
+      e.fields.length ? e.fields.slice(0, 3).map(function (f) { return f.name + (f.optional ? '?' : '') }).join(', ') + (e.fields.length > 3 ? ' +' + (e.fields.length - 3) : '') : '–')
+    var chips = function (kinds, cls, why) {
+      return kinds.length ? add.apply(null, [el('td')].concat(kinds.map(function (k) { return el('span', { class: 'idchip ' + cls, title: why(k) }, k.kind || k) }))) : el('td', { class: 'faint' }, '–')
+    }
+    add(tr, add(el('td', { class: 'pick' }), pickBox(e.name)), name, el('td', { class: 'muted' }, e.kind), fields,
+      chips(e.takes, 'takes', function (t) { return t.field + ' takes the id of a ' + t.kind }),
+      chips(e.makes, 'makes', function (k) { return 'Makes a ' + k + ' that other endpoints take' }),
+      add(el('td'), statusPill(status === 'not-run' ? 'idle' : status)),
+      el('td', {}, r ? num(r.totals.calls) : '–'), el('td', {}, r ? ms(r.p95) : '–'))
+    tr.onclick = function () { go('check', e.name) }
+    tr.onkeydown = function (ev) { if (ev.key === 'Enter' && ev.target === tr) tr.onclick() }
+    return tr
+  }
+
+  function renderFlows(main) {
+    main.textContent = ''
+    var page = el('div', { class: 'page' })
+    main.appendChild(page)
+    var all = catalog.flows
+    var q = listFilter.flows.trim().toLowerCase()
+    var shown = all.filter(function (f) { return !q || (f.name + ' ' + f.steps.map(function (s) { return s.endpoint }).join(' ')).toLowerCase().indexOf(q) !== -1 })
+    var fromCode = all.filter(function (f) { return f.source === 'code' }).length
+    var sub = el('div', { class: 'sub' }, all.length ? num(all.length) + (all.length === 1 ? ' flow · ' : ' flows · ') + num(fromCode) + ' from code, ' + num(all.length - fromCode) + ' made here' : 'None yet')
+    var tools = []
+    if (all.length) tools.push(button(all.length === 1 ? 'Run it' : 'Run all ' + all.length, { class: 'btn primary' }, function () { startRun(all.map(function (f) { return f.name }), [], 'single') }))
+    if (catalog.endpoints.length) tools.push(button('New flow', { title: 'Make a flow here (n)' }, function () { go('edit', null) }))
+    page.appendChild(pagehead('Flows', sub, tools))
+    page.appendChild(el('p', { class: 'lede' }, 'A flow calls endpoints in turn, as the actors you give, and each step can use what earlier ones returned. Every run makes up fresh input, and a failure comes simplified to the fewest steps and smallest values that still fail.'))
+    if (all.length > 5) page.appendChild(add(el('div', { class: 'listbar' }), filterInput('flows', 'Filter flows', 'Filter by name or endpoint')))
+    var list = el('div', { class: 'flowlist', id: 'flowlist' })
+    shown.forEach(function (f) { list.appendChild(flowCard(f)) })
+    page.appendChild(list)
+    if (!all.length) page.appendChild(el('p', { class: 'empty-note' }, catalog.endpoints.length ? 'Give view() flows from code, or make one here with New flow.' : 'Give view() flows from code to list them here.'))
+    else if (!shown.length) page.appendChild(el('p', { class: 'empty-note' }, 'No flow matches.'))
+  }
+  function flowCard(f) {
+    var r = lastResult(f.name), status = statusOf(f.name)
+    var failed = {}
+    if (r) r.check.failures.forEach(function (x) { failed[x.step] = true })
+    var card = el('section', { class: 'flowcard ' + status, 'aria-label': f.name, tabindex: '-1' })
+    var title = el('button', { class: 'fname', type: 'button' }, f.name)
+    title.onclick = function () { go('check', f.name) }
+    var meta = f.steps.length + (f.steps.length === 1 ? ' step' : ' steps') + (r ? ' · ' + num(r.check.runs) + (r.check.runs === 1 ? ' run · ' : ' runs · ') + num(r.totals.calls) + ' calls · p95 ' + ms(r.p95) + ' ms' : '')
+    var acts = add(el('div', { class: 'acts' }),
+      button('Run', { class: 'btn small', 'aria-label': 'Run ' + f.name }, function () { runAgain(f.name) }),
+      f.editable
+        ? button('Edit', { class: 'btn small', 'aria-label': 'Edit ' + f.name }, function () { go('edit', f.name) })
+        : button('Edit a copy', { class: 'btn small', 'aria-label': 'Edit a copy of ' + f.name, title: 'It’s from code, so changes go in a copy made here' }, function () { editCopy(f.name) }))
+    card.appendChild(add(el('div', { class: 'fhead' }), pickBox(f.name), statusPill(status === 'not-run' ? 'idle' : status), title,
+      el('span', { class: 'tag' }, f.source === 'code' ? 'code' : 'made here'), el('span', { class: 'fmeta' }, meta), acts))
+    var chain = el('ol', { class: 'chain', 'aria-label': 'Steps' })
+    f.steps.forEach(function (s) {
+      var counts = r && r.check.counts[s.step]
+      var cls = 'cstep' + (failed[s.step] ? ' failed' : counts && counts.success ? ' ok' : '')
+      chain.appendChild(add(el('li'), add(el('span', { class: cls }), el('span', { class: 'n' }, String(s.step)), el('span', {}, s.endpoint),
+        el('span', { class: 'as' }, 'as ' + s.as), s.expect !== 'any' ? el('span', { class: 'ex' }, s.expect.toUpperCase()) : null,
+        s.after.length ? el('span', { class: 'as', title: 'Uses what these steps returned' }, '← ' + s.after.join(', ')) : null)))
+    })
+    card.appendChild(chain)
+    card.onclick = function (e) { if (!e.target.closest('button, input')) go('check', f.name) }
+    card.onkeydown = function (e) { if (e.key === 'Enter' && e.target === card) go('check', f.name) }
+    return card
+  }
+
+  // A check that hasn't run yet: what it is, and what running it would do
+  function renderDefinition(main, name) {
+    main.textContent = ''
+    var page = el('div', { class: 'page' })
+    main.appendChild(page)
+    var f = catalogFlow(name), e = endpointInfo(name)
+    var status = statusOf(name)
+    var sub = add(el('div', { class: 'sub' }), statusPill(status === 'not-run' ? 'idle' : status), el('span', { class: 'tag' }, f ? 'flow' : 'endpoint'))
+    if (f) sub.appendChild(document.createTextNode((f.source === 'code' ? 'from code' : 'made here') + ' · ' + f.steps.length + (f.steps.length === 1 ? ' step' : ' steps')))
+    else sub.appendChild(document.createTextNode(e.kind + ' · ' + e.fields.length + (e.fields.length === 1 ? ' field' : ' fields')))
+    var tools = [button('Run', { class: 'btn primary', title: 'Run this check' }, function () { runAgain(name) })]
+    if (f && f.editable) tools.push(button('Edit flow', {}, function () { go('edit', name) }))
+    if (f && !f.editable) tools.push(button('Edit a copy', { title: 'It’s from code, so changes go in a copy made here' }, function () { editCopy(name) }))
+    if (f) tools.push(button('Copy as code', {}, function () { post('/flows/code', { spec: f.spec }).then(function (r) { copy(r.code, 'Code') }, function (error) { toast(error.message) }) }))
+    if (e) tools.push(button('New flow from here', { title: 'A flow that makes the ids it takes, then calls it' }, function () { flowFrom([name]) }))
+    page.appendChild(pagehead(name, sub, tools, true))
+    if (f) {
+      var check = { name: name, preview: true, steps: f.steps, depth: {}, counts: {}, ms: {}, hits: {}, failures: [] }
+      layout(check)
+      var graphBox = add(el('div', { class: 'card' }), add(el('div', { class: 'cardhead' }), el('span', {}, 'Steps, linked by what each refers to'), el('span', {}, 'click a step to see its input')))
+      graphBox.appendChild(add(el('div', { id: 'graph', 'data-scroll': 'graph:' + name }), drawGraph(check)))
+      page.appendChild(add(el('div', { class: 'detail' }), add(el('div', { class: 'stack' }), graphBox), stepDefinition(f)))
+    } else {
+      if (e.takes.length) {
+        var needs = e.takes.map(function (t) { return t.field + ' (' + t.kind + ')' }).join(', ')
+        page.appendChild(add(el('div', { class: 'notice' }), el('b', {}, 'It takes ids: ' + needs + '. '), document.createTextNode('On its own it gets made-up ones, which mostly come back not found. To get further, run it as a chain with endpoints that make them, or start a flow from here.')))
+      }
+      page.appendChild(add(el('div', { class: 'detail' }), add(el('div', { class: 'stack' }), inputCard(e, true)), linksCard(e)))
+    }
+  }
+  function stepDefinition(f) {
+    var n = openStep[f.name] || 1
+    var step = f.steps[n - 1] || f.steps[0]
+    var input = (f.spec.steps[step.step - 1] || {}).input || {}
+    var box = el('aside', { class: 'card', 'aria-label': 'Step ' + step.step })
+    box.appendChild(add(el('div', { class: 'insp' }),
+      el('div', { class: 's' }, 'Step ' + step.step + (step.after.length ? ', after ' + step.after.join(', ') : '')),
+      el('h3', {}, step.endpoint),
+      el('div', { class: 's' }, 'as ' + step.as + ' · expects ' + step.expect)))
+    var info = endpointInfo(step.endpoint)
+    var sec = add(el('div', { class: 'isec' }), el('h4', {}, 'Input'))
+    var rows = el('dl', { class: 'facts', style: 'margin:0' })
+    var names = (info ? info.fields.map(function (x) { return x.name }) : []).concat(Object.keys(input))
+    names = names.filter(function (k, i) { return names.indexOf(k) === i })
+    names.forEach(function (k) {
+      var v = input[k], ref = isRef(v)
+      rows.appendChild(el('dt', { class: 'mono' }, k))
+      rows.appendChild(el('dd', v === undefined ? { class: 'muted', style: 'font-family:inherit' } : {}, v === undefined ? 'made up' : ref ? 'step ' + ref.$ref.step + ' › ' + (ref.$ref.path.join('.') || 'all of it') : JSON.stringify(v)))
+    })
+    sec.appendChild(names.length ? rows : el('div', { class: 'muted' }, 'It takes no input.'))
+    box.appendChild(sec)
+    var open = el('button', { class: 'link', type: 'button' }, 'About ' + step.endpoint + ' ›')
+    open.onclick = function () { go('check', step.endpoint) }
+    if (info) box.appendChild(add(el('div', { class: 'isec' }), open))
+    return box
+  }
+  function inputCard(e, wide) {
+    var box = add(el('div', { class: 'card' }), add(el('div', { class: 'cardhead' }), el('span', {}, 'Input'), el('span', {}, wide ? 'made up from its schema, fresh each run' : '')))
+    if (!e.fields.length) return add(box, el('div', { class: 'isec muted' }, 'It takes no input.'))
+    var table = el('table', { class: 'table plain' })
+    table.appendChild(add(el('thead'), add.apply(null, [el('tr')].concat(['Field', 'Type', ''].map(function (h) { return el('th', {}, h) })))))
+    var body = el('tbody')
+    e.fields.forEach(function (x) {
+      var take = e.takes.filter(function (t) { return t.field === x.name })[0]
+      body.appendChild(add(el('tr'), el('td', {}, x.name + (x.optional ? '?' : '')), el('td', { class: 'muted ins', title: x.type }, x.type),
+        add(el('td'), take ? el('span', { class: 'idchip takes', title: 'The id of a ' + take.kind }, take.kind) : x.idLike ? el('span', { class: 'idchip takes' }, 'id') : null)))
+    })
+    table.appendChild(body)
+    return add(box, table)
+  }
+  function linksCard(e) {
+    var box = add(el('aside', { class: 'card', 'aria-label': 'Links' }), add(el('div', { class: 'cardhead' }), el('span', {}, 'Links'), el('span', {}, 'through the ids it takes and makes')))
+    var links = function (names) {
+      if (!names.length) return el('span', { class: 'muted' }, 'none')
+      var span = el('span', { class: 'linkrow' })
+      names.slice(0, 8).forEach(function (n) { var b = el('button', { class: 'link mono', type: 'button' }, n); b.onclick = function () { go('check', n) }; span.appendChild(b) })
+      if (names.length > 8) span.appendChild(el('span', { class: 'muted' }, '+' + (names.length - 8) + ' more'))
+      return span
+    }
+    var takes = add(el('div', { class: 'isec' }), el('h4', {}, 'Takes'))
+    if (!e.takes.length) takes.appendChild(el('div', { class: 'muted' }, 'No ids, so it runs as well on its own as anywhere.'))
+    e.takes.forEach(function (t) {
+      var makers = catalog.endpoints.filter(function (x) { return x.makes.indexOf(t.kind) !== -1 }).map(function (x) { return x.name })
+      takes.appendChild(add(el('div', { class: 'linkline' }), add(el('div'), el('span', { class: 'mono' }, t.field), document.createTextNode(', the id of a '), el('span', { class: 'idchip takes' }, t.kind)),
+        add(el('div', { class: 'muted' }), document.createTextNode('made by '), links(makers))))
+    })
+    var makes = add(el('div', { class: 'isec' }), el('h4', {}, 'Makes'))
+    if (!e.makes.length) makes.appendChild(el('div', { class: 'muted' }, 'Nothing other endpoints take.'))
+    e.makes.forEach(function (k) {
+      var takers = catalog.endpoints.filter(function (x) { return x.takes.some(function (t) { return t.kind === k }) }).map(function (x) { return x.name })
+      makes.appendChild(add(el('div', { class: 'linkline' }), add(el('div'), el('span', { class: 'idchip makes' }, k)),
+        add(el('div', { class: 'muted' }), document.createTextNode('taken by '), links(takers))))
+    })
+    return add(box, takes, makes)
+  }
+
+  // The endpoint most likely to make a kind of id: one that writes, named like it makes things, and needs the fewest ids itself
+  function makerOf(kind, not) {
+    var score = function (e) { return (e.kind === 'write' ? 0 : 4) + (/create|insert|add|new|make|post/i.test(e.name) ? 0 : 2) + e.takes.length }
+    return catalog.endpoints.filter(function (e) { return e.name !== not && e.makes.indexOf(kind) !== -1 })
+      .sort(function (a, b) { return score(a) - score(b) || a.name.localeCompare(b.name) })[0]
+  }
+  // A flow that reaches the given endpoints: before each, steps that make the ids it takes that no earlier step made
+  function flowFrom(names) {
+    draft = { original: null, spec: { name: uniqueFlowName(names.length === 1 ? 'reach ' + names[0] : 'reach ' + names.length + ' endpoints'), steps: [] }, errors: '' }
+    var made = function (kind) { return draft.spec.steps.some(function (s) { return endpointInfo(s.endpoint).makes.indexOf(kind) !== -1 }) }
+    var visiting = {}
+    var reach = function (name, depth) {
+      var info = endpointInfo(name)
+      if (!info || visiting[name]) return
+      visiting[name] = true
+      info.takes.forEach(function (t) {
+        var maker = depth < 4 && !made(t.kind) && makerOf(t.kind, name)
+        if (maker) reach(maker.name, depth + 1)
+      })
+      visiting[name] = false
+      if (depth > 0 && draft.spec.steps.some(function (s) { return s.endpoint === name })) return
+      draft.spec.steps.push({ endpoint: name, as: catalog.actors[0], expect: 'any', input: defaultsFor(draft.spec.steps.length, name) })
+    }
+    names.forEach(function (name) { reach(name, 0) })
+    pageName = 'edit'
+    editorDirty = true
+    cursor = -1
+    sideDirty = true
+    schedule()
+  }
+  function editCopy(name) {
+    var f = catalogFlow(name)
+    if (!f) return
+    var spec = JSON.parse(JSON.stringify(f.spec))
+    spec.name = uniqueFlowName(f.name + ' copy')
+    spec.steps.forEach(function (step) { step.input = step.input || {} })
+    draft = { original: null, spec: spec, errors: '' }
+    pageName = 'edit'
+    editorDirty = true
+    cursor = -1
+    sideDirty = true
+    schedule()
+  }
+  function uniqueFlowName(name) {
+    var taken = function (n) { return catalog.flows.some(function (f) { return f.name === n }) }
+    if (!taken(name)) return name
+    for (var i = 2; ; i++) if (!taken(name + ' ' + i)) return name + ' ' + i
+  }
+
   // Failures, grouped: the same error from the same place is one problem, wherever it turned up
   function severityOf(f) {
     if (/ crashed /.test(f.headline)) return 'crash'
@@ -1029,8 +1379,15 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     crumbs.textContent = ''
     var home = el('button', { type: 'button' }, 'Overview')
     home.onclick = function () { go('overview') }
-    if (pageName === 'overview' || (pageName === 'check' && !checks[openName])) add(crumbs, el('b', { style: 'font-family:inherit' }, 'Overview'))
-    else if (pageName === 'check') add(crumbs, home, el('span', {}, '/'), el('b', {}, openName))
+    var section = pageName === 'check' ? sectionOf(openName) : null
+    var known = pageName === 'check' && (checks[openName] || section !== 'overview')
+    if (pageName === 'overview' || (pageName === 'check' && !known)) add(crumbs, el('b', { style: 'font-family:inherit' }, 'Overview'))
+    else if (pageName === 'flows' || pageName === 'endpoints') add(crumbs, home, el('span', {}, '/'), el('b', { style: 'font-family:inherit' }, SECTIONS[pageName]))
+    else if (pageName === 'check' && section !== 'overview') {
+      var up = el('button', { type: 'button' }, SECTIONS[section])
+      up.onclick = function () { go(section) }
+      add(crumbs, up, el('span', {}, '/'), el('b', {}, openName))
+    } else if (pageName === 'check') add(crumbs, home, el('span', {}, '/'), el('b', {}, openName))
     else if (pageName === 'failures') add(crumbs, home, el('span', {}, '/'), el('b', { style: 'font-family:inherit' }, 'Failures'))
     else add(crumbs, home, el('span', {}, '/'), el('b', { style: 'font-family:inherit' }, draft && draft.original ? 'Edit flow' : 'New flow'))
     var holder = document.getElementById('job')
@@ -1058,11 +1415,14 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var holder = document.getElementById('pages')
     holder.textContent = ''
     var failures = allFailures().length
-    ;[['overview', '◇', 'Overview'], ['failures', '✕', 'Failures'], ['edit', '+', 'New flow']].forEach(function (p) {
-      if (p[0] === 'edit' && !catalog.endpoints.length) return
-      var current = pageName === p[0] || (p[0] === 'overview' && pageName === 'check') || (p[0] === 'edit' && pageName === 'edit' && !(draft && draft.original))
+    ;[['overview', '◇', 'Overview'], ['flows', '→', 'Flows'], ['endpoints', '○', 'Endpoints'], ['failures', '✕', 'Failures'], ['edit', '+', 'New flow']].forEach(function (p) {
+      if ((p[0] === 'edit' || p[0] === 'endpoints') && !catalog.endpoints.length) return
+      if (p[0] === 'flows' && !catalog.flows.length && !catalog.endpoints.length) return
+      var current = pageName === p[0] || (pageName === 'check' && sectionOf(openName) === p[0]) || (p[0] === 'flows' && pageName === 'edit' && draft && draft.original)
+        || (p[0] === 'edit' && pageName === 'edit' && !(draft && draft.original))
       var b = el('button', { type: 'button', 'aria-current': current ? 'page' : undefined })
       add(b, el('span', { class: 'ico', 'aria-hidden': 'true' }, p[1]), document.createTextNode(p[2]))
+      if (p[0] === 'flows' || p[0] === 'endpoints') b.appendChild(el('span', { class: 'count' }, num(catalog[p[0]].length)))
       if (p[0] === 'failures') b.appendChild(el('span', { class: 'count' + (failures ? ' bad' : '') }, String(failures)))
       if (p[0] === 'edit') b.appendChild(el('kbd', { 'aria-hidden': 'true', style: 'margin-left:auto' }, 'n'))
       b.onclick = function () { go(p[0], null) }
@@ -1185,14 +1545,11 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       play.onclick = function (e) { e.stopPropagation(); runAgain(item.name) }
       r.appendChild(play)
     }
-    var open = el('button', { class: 'act' + (ran ? ' has' : ''), type: 'button', 'aria-label': 'Show results for ' + item.name, title: ran ? 'Show results' : 'Not run yet', disabled: !ran }, '›')
-    open.onclick = function (e) { e.stopPropagation(); if (ran) goTo('check', item.name) }
+    var open = el('button', { class: 'act', type: 'button', 'aria-label': 'Open ' + item.name, title: ran ? 'Show results' : 'Show what it checks' }, '›')
+    open.onclick = function (e) { e.stopPropagation(); goTo('check', item.name) }
     r.appendChild(open)
-    // Clicking a check shows its results once it has some, and picks it before then
-    r.onclick = function () {
-      if (ran) goTo('check', item.name)
-      else if (item.kind !== 'other') { selected[item.name] = !selected[item.name]; keep(); sideDirty = true; schedule() }
-    }
+    // Clicking a check opens it, with its results once it has some; the box picks it
+    r.onclick = function () { goTo('check', item.name) }
     return r
   }
   function renderControls() {
@@ -1226,21 +1583,36 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     renderControls()
     var main = document.getElementById('main')
     // The editor and the failures only redraw when what they show changes, so typing and reading aren't lost
-    var key = pageName === 'edit' ? 'edit' : pageName === 'failures' ? 'failures:' + failureKey + ':' + allFailures().length + ':' + JSON.stringify(openTrace) + ':' + document.documentElement.getAttribute('data-theme') : null
+    var showing = pageName === 'check' && openName && checks[openName] && checks[openName].steps.length ? 'check'
+      : pageName === 'check' && openName && sectionOf(openName) !== 'overview' ? 'definition'
+      : pageName === 'check' ? 'overview' : pageName
+    var key = mainKey(showing)
     if (key !== null && key === lastMainKey && !(pageName === 'edit' && editorDirty)) return
-    lastMainKey = key
     // While a mouse button is held in the page, like dragging a scrollbar, it waits, and catches up on release
-    if (holding && key === null) return
-    var keepScroll = key === null || pageName === 'edit' || (pageName === 'failures' && key.indexOf('failures:' + failureKey + ':') === 0)
+    if (holding && pageName !== 'edit') return
+    lastMainKey = key
+    // The page keeps its scroll while it stays the same page, and starts at the top when it changes
+    var place = showing + ':' + (showing === 'check' || showing === 'definition' ? openName : '') + ':' + (showing === 'failures' ? failureKey : '')
+    var keepScroll = place === lastPlace
+    lastPlace = place
+    // As does the box being typed in, like a filter
+    var active = document.activeElement
+    var typing = active && main.contains(active) && active.getAttribute('data-keep')
+    var caret = typing ? [active.selectionStart, active.selectionEnd] : null
     var top = main.scrollTop
     // Boxes that scroll on their own, like the graph, keep their place across a redraw
     var places = {}
     Array.prototype.forEach.call(main.querySelectorAll('[data-scroll]'), function (box) { places[box.getAttribute('data-scroll')] = [box.scrollLeft, box.scrollTop] })
     if (pageName === 'edit') { renderEditor(main); editorDirty = false }
-    else if (pageName === 'failures') renderFailures(main)
-    else if (pageName === 'check' && openName && checks[openName] && checks[openName].steps.length) renderCheck(main, checks[openName])
+    else if (showing === 'failures') renderFailures(main)
+    else if (showing === 'flows') renderFlows(main)
+    else if (showing === 'endpoints') renderEndpoints(main)
+    else if (showing === 'check') renderCheck(main, checks[openName])
+    else if (showing === 'definition') renderDefinition(main, openName)
     else renderOverview(main)
     main.scrollTop = keepScroll ? top : 0
+    var again = typing && main.querySelector('[data-keep="' + typing + '"]')
+    if (again) { again.focus(); try { again.setSelectionRange(caret[0], caret[1]) } catch (e) {} }
     Array.prototype.forEach.call(main.querySelectorAll('[data-scroll]'), function (box) {
       var place = places[box.getAttribute('data-scroll')]
       if (place) { box.scrollLeft = place[0]; box.scrollTop = place[1] }
@@ -1249,6 +1621,18 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   }
   var holding = false
   var lastDrawn = 0
+  var lastPlace = null
+  // What a page shows, as a key: pages with one only redraw when it changes, and while checks run, once a second
+  function mainKey(showing) {
+    var theme = document.documentElement.getAttribute('data-theme')
+    if (showing === 'edit') return 'edit'
+    if (showing === 'failures') return 'failures:' + failureKey + ':' + allFailures().length + ':' + JSON.stringify(openTrace) + ':' + theme
+    if (showing !== 'flows' && showing !== 'endpoints' && showing !== 'definition') return null
+    var running = job && job.state === 'running'
+    return [showing, openName, openStep[openName], theme, JSON.stringify(listFilter), catalog.flows.length, catalog.endpoints.length,
+      Object.keys(selected).filter(function (k) { return selected[k] }).join('|'), order.map(function (n) { return checks[n].status + checks[n].failures.length }).join(''),
+      running ? Math.floor(Date.now() / 1000) + ':' + Object.keys(queued).join('|') : ''].join('\\u0000')
+  }
   function pagehead(title, sub, tools, mono) {
     var head = el('div', { class: 'pagehead' })
     var titles = add(el('div', { class: 'titles' }), el('h1', mono ? { class: 'mono' } : {}, title))
@@ -1276,7 +1660,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       if (hasCatalog) {
         var steps = el('div', { class: 'welcome' })
         var k = mac ? '⌘K' : 'Ctrl K'
-        ;[['1', 'Pick', ['Tick flows or endpoints on the left, or a whole group. ', el('kbd', {}, '/'), ' filters them.']],
+        ;[['1', 'Pick', ['Tick flows or endpoints on the left, or a whole group. ', el('kbd', {}, '/'), ' filters them, and Flows and Endpoints show what each one does.']],
           ['2', 'Run', ['Press Run, or ', el('kbd', {}, k), ' to find and run anything. Endpoints run one at a time, or together as chains.']],
           ['3', 'Read', ['Each failure comes simplified, with the trace of every step and a replay. Copy it for an agent, or as a test.']]]
           .forEach(function (s) {
@@ -1494,6 +1878,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     if (runnable(check.name)) tools.push(button('Run again', { class: 'btn primary', title: 'Run this check again' }, function () { runAgain(check.name) }))
     var spec = catalog.flows.filter(function (f) { return f.name === check.name && f.editable })[0]
     if (spec) tools.push(button('Edit flow', {}, function () { goTo('edit', check.name) }))
+    else if (catalogFlow(check.name)) tools.push(button('Edit a copy', { title: 'It’s from code, so changes go in a copy made here' }, function () { editCopy(check.name) }))
+    if (endpointInfo(check.name)) tools.push(button('New flow from here', { title: 'A flow that makes the ids it takes, then calls it' }, function () { flowFrom([check.name]) }))
     tools.push(button('Export JSON', {}, function () { exported(check.name).then(function (data) { download(data, fileName(check.name)) }) }))
     page.appendChild(pagehead(check.name, sub, tools, true))
     check.failures.forEach(function (f, i) {
@@ -1519,7 +1905,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     graphBox.appendChild(legend)
     left.appendChild(graphBox)
     left.appendChild(callsBox(check))
-    add(detail, left, inspector(check))
+    var info = check.kind === 'endpoint' && endpointInfo(check.name)
+    add(detail, left, info ? add(el('div', { class: 'stack' }), inspector(check), linksCard(info), inputCard(info)) : inspector(check))
     page.appendChild(detail)
   }
   function drawGraph(check) {
@@ -1554,7 +1941,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       g.appendChild(el('text', { class: 'chip', x: W - 12, y: 18, 'text-anchor': 'end', style: 'fill:' + (step.expect === 'any' ? 'var(--muted)' : 'var(--accent-2)') }, step.expect === 'any' ? 'ANY' : 'EXPECT ' + step.expect.toUpperCase()))
       var name = step.endpoint.length > 28 ? step.endpoint.slice(0, 27) + '…' : step.endpoint
       g.appendChild(el('text', { class: 'name', x: 14, y: 37 }, name))
-      g.appendChild(el('text', { class: 'meta', x: 14, y: 54 }, 'as ' + step.as + ' · ' + num(total) + ' calls · p95 ' + ms(percentile(check.ms[step.step], .95)) + ' ms'))
+      g.appendChild(el('text', { class: 'meta', x: 14, y: 54 }, check.preview ? 'as ' + step.as + (step.after.length ? ' · uses step ' + step.after.join(', ') : '') : 'as ' + step.as + ' · ' + num(total) + ' calls · p95 ' + ms(percentile(check.ms[step.step], .95)) + ' ms'))
       var x = 14, bw = W - 28
       g.appendChild(el('rect', { x: 14, y: 66, width: bw, height: 6, rx: 2, style: 'fill:var(--panel-3)' }))
       KINDS.forEach(function (k) { if (!counts[k]) return; var w = bw * counts[k] / total; g.appendChild(el('rect', { x: x, y: 66, width: w, height: 6, style: 'fill:' + colour(k) })); x += w })
@@ -1649,6 +2036,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       ['Rerun failed checks', '', function () { rerunFailed() }],
       ['New flow', 'n', function () { go('edit', null) }],
       ['Go to Overview', 'g o', function () { go('overview') }],
+      ['Go to Flows', 'g l', function () { go('flows') }],
+      ['Go to Endpoints', 'g e', function () { go('endpoints') }],
       ['Go to Failures', 'g f', function () { go('failures') }],
       ['Export JSON', '', function () { exported().then(function (data) { download(data, fileName('results')) }) }],
       ['Copy JSON, for an agent', '', function () { exported().then(function (data) { copy(JSON.stringify(data, null, 2), 'Results as JSON') }) }],
@@ -1662,8 +2051,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       if (score === null) return
       var ran = checks[item.name] && checks[item.name].status !== 'idle'
       var can = runnable(item.name)
-      out.push({ group: 'Checks', label: item.name, hint: ran ? (can ? '↵ open · ' + (mac ? '⌘' : 'Ctrl') + '↵ run' : '↵ open') : can ? '↵ run' : '', score: score - 0.5, status: statusOf(item.name),
-        run: function (alt) { if (ran && !alt) go('check', item.name); else if (can) runAgain(item.name) } })
+      out.push({ group: 'Checks', label: item.name, hint: can ? '↵ open · ' + (mac ? '⌘' : 'Ctrl') + '↵ run' : ran ? '↵ open' : '', score: score - 0.5, status: statusOf(item.name),
+        run: function (alt) { if (alt && can) runAgain(item.name); else if (ran || can) go('check', item.name) } })
     })
     if (q) out.sort(function (a, b) { return a.score - b.score })
     return out.slice(0, 60)
@@ -1743,7 +2132,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     sheet.appendChild(el('h2', {}, 'Keyboard shortcuts'))
     var keys = el('div', { class: 'keys' })
     ;[[mac ? '⌘ K' : 'Ctrl K', 'Search for any check or action, and open or run it'], ['/', 'Filter the checks'], ['r', 'Run what’s picked'], ['n', 'New flow'],
-      ['g o', 'Go to the overview'], ['g f', 'Go to the failures'], ['j k', 'Move down and up a list'], ['↵', 'Open what’s highlighted'], ['t', 'Switch between light and dark'],
+      ['g o', 'Go to the overview'], ['g l', 'Go to the flows'], ['g e', 'Go to the endpoints'], ['g f', 'Go to the failures'], ['j k', 'Move down and up a list'], ['↵', 'Open what’s highlighted'], ['t', 'Switch between light and dark'],
       ['esc', 'Close, or go back to the overview'], ['?', 'These shortcuts']]
       .forEach(function (k) { add(keys, add(el('span'), el('kbd', {}, k[0])), el('span', {}, k[1])) })
     sheet.appendChild(keys)
@@ -1759,7 +2148,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   }
   // Moving through a list with j and k: the results, or the failures
   function moveCursor(by) {
-    var rows = pageName === 'failures' ? document.querySelectorAll('#issues .issue') : document.querySelectorAll('#results tbody tr')
+    var rows = document.querySelectorAll({ failures: '#issues .issue', flows: '#flowlist .flowcard', endpoints: '#endpoint-table tbody tr.ep' }[pageName] || '#results tbody tr')
     if (!rows.length) return
     cursor = Math.max(0, Math.min(rows.length - 1, cursor + by))
     Array.prototype.forEach.call(rows, function (r, i) { r.classList.toggle('cursor', i === cursor) })
@@ -1794,11 +2183,13 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return palette ? hidePalette() : showPalette() }
     if (!document.getElementById('overlay').hidden) { if (e.key === 'Escape') { e.preventDefault(); hidePalette() } return }
-    if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else if (pageName === 'check' || pageName === 'failures') go('overview'); return }
+    if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else if (pageName === 'check') go(sectionOf(openName)); else if (pageName === 'failures') go('overview'); return }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return
     if (leader === 'g') {
       leader = null
       if (e.key === 'o') go('overview')
+      else if (e.key === 'l') go('flows')
+      else if (e.key === 'e') go('endpoints')
       else if (e.key === 'f') go('failures')
       return
     }
@@ -1840,7 +2231,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   // While checks run, the graph's highlights fade; after, times like "2 min ago" move on, now and then
   setInterval(function () {
     var running = job && job.state === 'running'
-    if (running || Date.now() - lastDrawn > 15000) { if (pageName === 'overview' || pageName === 'check') schedule() }
+    if (running || Date.now() - lastDrawn > 15000) { if (pageName !== 'edit' && pageName !== 'failures') schedule() }
   }, 500)
 })()
 </script>

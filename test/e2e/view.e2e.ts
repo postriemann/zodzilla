@@ -46,7 +46,7 @@ const checks = ({ slow = 0 } = {}): ViewChecks => {
 const sidebar = (page: Page) => page.locator('aside.side')
 const status = (page: Page) => page.locator('.pagehead .status').textContent()
 const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText())
-const pick = (page: Page, name: string) => page.getByLabel(`Select ${name}`, { exact: true }).check()
+const pick = (page: Page, name: string) => sidebar(page).getByLabel(`Select ${name}`, { exact: true }).check()
 const results = (page: Page) => page.locator('#results tbody tr')
 const nav = (page: Page, name: RegExp | string) => page.locator('#pages').getByRole('button', { name })
 /** A row's own buttons show on hover or focus, as a person would find them */
@@ -114,7 +114,7 @@ describe('the sidebar', () => {
     await page.getByRole('button', { name: 'As chains' }).click()
     await page.getByLabel('More runs').click()
     await page.reload()
-    await expect.poll(() => page.getByLabel('Select items.get', { exact: true }).isChecked()).toBe(true)
+    await expect.poll(() => sidebar(page).getByLabel('Select items.get', { exact: true }).isChecked()).toBe(true)
     expect(await page.getByRole('button', { name: 'As chains', exact: true }).getAttribute('aria-pressed')).toBe('true')
     expect(await page.locator('#numruns').inputValue()).toBe('60')
   })
@@ -183,22 +183,36 @@ describe('running checks', () => {
     const page = await start({ flows: [chain], options: { numRuns: 40 } })
     await pick(page, 'rename and rename again')
     await page.locator('#run').click()
-    const graph = page.locator('#graph')
-    await expect.poll(() => graph.evaluate((box) => box.scrollWidth > box.clientWidth)).toBe(true)
+    // The page redraws every frame while calls come in, so each look at a box finds and reads it in one go, as a
+    // locator's two steps could land either side of a redraw
+    const scroll = (selector: string, to?: { left?: number; top?: number }) =>
+      page.evaluate(
+        ([selector, to]) => {
+          const box = document.querySelector(selector as string)!
+          if (to)
+            Object.assign(
+              box,
+              to.left === undefined ? {} : { scrollLeft: to.left },
+              to.top === undefined ? {} : { scrollTop: to.top },
+            )
+          return { left: box.scrollLeft, top: box.scrollTop, wide: box.scrollWidth > box.clientWidth }
+        },
+        [selector, to] as const,
+      )
+    await expect.poll(async () => (await scroll('#graph')).wide).toBe(true)
     // While calls are still coming in
-    await graph.evaluate((box) => void (box.scrollLeft = 400))
+    await scroll('#graph', { left: 400 })
     await page.waitForTimeout(400)
-    expect(await graph.evaluate((box) => box.scrollLeft)).toBe(400)
+    expect((await scroll('#graph')).left).toBe(400)
     await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
     // And once they've stopped, past the page's own redraws
-    await graph.evaluate((box) => void (box.scrollLeft = 250))
+    await scroll('#graph', { left: 250 })
     await page.waitForTimeout(2_500)
-    expect(await graph.evaluate((box) => box.scrollLeft)).toBe(250)
+    expect((await scroll('#graph')).left).toBe(250)
     // The calls keep their place too
-    const calls = page.locator('.calls')
-    await calls.evaluate((box) => void (box.scrollTop = 120))
+    await scroll('.calls', { top: 120 })
     await page.waitForTimeout(1_500)
-    expect(await calls.evaluate((box) => box.scrollTop)).toBe(120)
+    expect((await scroll('.calls')).top).toBe(120)
   })
 
   test('Stop stops after the check that is running', async () => {
@@ -301,8 +315,98 @@ describe('exporting', () => {
   })
 })
 
+describe('flows and endpoints', () => {
+  const endpointRows = (page: Page) => page.locator('#endpoint-table tbody tr.ep')
+
+  test('Endpoints lists each endpoint with the ids it takes and makes, filters them, and runs the picked', async () => {
+    const page = await start(checks())
+    await nav(page, /Endpoints/).click()
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#endpoints')
+    await expect.poll(() => endpointRows(page).count()).toBe(4)
+    const row = (name: string) => endpointRows(page).filter({ has: page.getByLabel(`Select ${name}`, { exact: true }) })
+    expect(await row('items.create').locator('.idchip.makes').allTextContents()).toEqual(['item'])
+    expect(await row('items.get').locator('.idchip.takes').allTextContents()).toEqual(['item'])
+    // Words match names, fields and kinds of id, and Escape clears them
+    const filter = page.getByLabel('Filter endpoints')
+    await filter.fill('name item')
+    await expect.poll(() => endpointRows(page).count()).toBe(2)
+    expect(await filter.evaluate((input) => input === document.activeElement)).toBe(true)
+    await filter.press('Escape')
+    await expect.poll(() => endpointRows(page).count()).toBe(4)
+    // Picking in the table picks in the sidebar too, and its button runs what's picked
+    await page.locator('#endpoint-table').getByLabel('Select items.get', { exact: true }).check()
+    await expect.poll(() => sidebar(page).getByLabel('Select items.get', { exact: true }).isChecked()).toBe(true)
+    await page.getByRole('button', { name: 'Run 1 one at a time' }).click()
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#check/items.get')
+    await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
+    await nav(page, /Endpoints/).click()
+    await expect.poll(() => row('items.get').locator('.status').textContent()).toBe('PASSED')
+    await page
+      .getByRole('group', { name: 'Status' })
+      .getByRole('button', { name: /Passed/ })
+      .click()
+    await expect.poll(() => endpointRows(page).count()).toBe(1)
+  })
+
+  test('a check opens before it runs, with its steps, their input, and what makes the ids it takes', async () => {
+    const page = await start(checks())
+    // Clicking a row opens it; only its box picks it
+    await sidebar(page).locator('.row', { hasText: 'make then read' }).first().click()
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#check/make%20then%20read')
+    expect(await sidebar(page).getByLabel('Select make then read', { exact: true }).isChecked()).toBe(false)
+    expect(await status(page)).toBe('NOT RUN')
+    expect(await page.locator('.crumbs').textContent()).toBe('Flows/make then read')
+    await expect.poll(() => page.locator('#graph .node').count()).toBe(2)
+    await page.getByRole('button', { name: 'Step 2, items.get' }).click()
+    const step = page.getByRole('complementary', { name: 'Step 2' })
+    await expect.poll(() => step.locator('dd').first().textContent()).toBe('step 1 › id')
+    await step.getByRole('button', { name: 'About items.get ›' }).click()
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#check/items.get')
+    expect(await page.locator('.notice').textContent()).toMatch(/It takes ids: id \(item\)/)
+    await page.getByRole('complementary', { name: 'Links' }).getByRole('button', { name: 'items.create' }).click()
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#check/items.create')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#endpoints')
+  })
+
+  test('New flow from here makes the ids an endpoint takes first, and the flow runs', async () => {
+    const page = await start(checks())
+    await sidebar(page).locator('.row', { hasText: 'update' }).first().click()
+    await page.getByRole('button', { name: 'New flow from here' }).click()
+    await expect.poll(() => page.locator('#flowname').inputValue()).toBe('reach items.update')
+    expect(
+      await page.locator('.stephead input').evaluateAll((inputs) => inputs.map((i) => (i as HTMLInputElement).value)),
+    ).toEqual(['items.create', 'items.update'])
+    expect(await page.getByLabel('Where step 2’s id comes from').inputValue()).toBe('step')
+    await page.getByRole('button', { name: 'Save and run' }).click()
+    await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
+    await nav(page, /Flows/).click()
+    const card = page.getByRole('region', { name: 'reach items.update' })
+    expect(await card.locator('.tag').textContent()).toBe('made here')
+    expect(await card.getByRole('listitem').count()).toBe(2)
+  })
+
+  test('Flows shows each flow’s steps, and a flow from code is edited as a copy', async () => {
+    const page = await start(checks())
+    await page.keyboard.press('g')
+    await page.keyboard.press('l')
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#flows')
+    const card = page.getByRole('region', { name: 'make then read', exact: true })
+    expect(await card.locator('.tag').textContent()).toBe('code')
+    expect(await card.getByRole('listitem').allTextContents()).toEqual([
+      '1items.createas owner',
+      '2items.getas ownerSUCCESS← 1',
+    ])
+    await card.getByRole('button', { name: 'Edit a copy of make then read' }).click()
+    await expect.poll(() => page.locator('#flowname').inputValue()).toBe('make then read copy')
+    expect(await page.getByLabel('Which step 2’s id comes from').inputValue()).toBe('1')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect.poll(() => sidebar(page).locator('.row', { hasText: 'make then read copy' }).count()).toBe(1)
+  })
+})
+
 describe('the command palette', () => {
-  test('⌘K finds a check and runs it, and finds actions', async () => {
+  test('⌘K finds a check, opens it with ↵ and runs it with ⌘↵, and finds actions', async () => {
     const page = await start(checks())
     await page.keyboard.press('Meta+k')
     await page.keyboard.type('mkthenrd')
@@ -310,6 +414,11 @@ describe('the command palette', () => {
       .poll(() => page.locator('[role="option"][aria-selected="true"]').textContent())
       .toMatch(/make then read/)
     await page.keyboard.press('Enter')
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe('#check/make%20then%20read')
+    expect(await status(page)).toBe('NOT RUN')
+    await page.keyboard.press('Meta+k')
+    await page.keyboard.type('mkthenrd')
+    await page.keyboard.press('Meta+Enter')
     await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
     await page.keyboard.press('Meta+k')
     await page.keyboard.type('go to fail')

@@ -1,11 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { type ChainsOptions, checkChains } from './chains.js'
-import { type Flow, type FlowEvent, type FlowOptions, checkFlow, flow as defineFlow } from './flow.js'
+import { type Flow, type FlowEvent, type FlowOptions, checkFlow, flow as defineFlow, shapeOf, specOf } from './flow.js'
 import { type FlowSpec, flowFromSpec, flowSpecToCode } from './flow-spec.js'
 import { type Schema, accepts, defOf, describeSchema, ZodzillaError } from './internal.js'
 import { idLike } from './isolation.js'
-import { kindOfKey, resourceOf } from './links.js'
+import { kindOfKey, linksOf, resourceOf } from './links.js'
 import { PAGE } from './view-page.js'
 import { Summary } from './view-summary.js'
 import { CheckFailure } from './runner.js'
@@ -195,15 +195,24 @@ export async function view({
       json(response, 200, {
         flows: [...flows.values()].map((flow) => ({
           name: flow.name,
-          steps: flow.steps.map((step, i) => ({ step: i + 1, endpoint: step.endpoint.name })),
+          source: specs.has(flow.name) ? 'page' : 'code',
           editable: specs.has(flow.name),
-          ...(specs.has(flow.name) ? { spec: specs.get(flow.name) } : {}),
+          steps: shapeOf(flow, actors[0]!),
+          spec: specs.get(flow.name) ?? specOf(flow),
         })),
-        endpoints: [...endpoints.values()].map((endpoint) => ({
-          name: endpoint.name,
-          resource: resourceOf(endpoint.name),
-          fields: fieldsOf(endpoint),
-        })),
+        endpoints: [...endpoints.values()].map((endpoint) => {
+          const { produces, consumes } = linksOf(endpoint)
+          const takes = Object.entries(consumes).map(([field, kind]) => ({ field, kind }))
+          return {
+            name: endpoint.name,
+            resource: resourceOf(endpoint.name),
+            kind: endpoint.kind ?? 'write',
+            // What it makes for other calls: kinds it gives without taking them itself
+            makes: Object.keys(produces).filter((kind) => !takes.some((take) => take.kind === kind)),
+            takes,
+            fields: fieldsOf(endpoint),
+          }
+        }),
         actors,
         running,
       })

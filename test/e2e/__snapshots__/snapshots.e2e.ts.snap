@@ -5,6 +5,7 @@ exports[`the page, page by page > a check that passed 1`] = `
   - heading "make then read" [level=1]
   - text: PASSED flow 4 runs · 8 calls
   - button "Run again"
+  - button "Edit a copy"
   - button "Export JSON"
   - text: Steps, linked by what each refers to click a step to inspect it
   - img "Steps of make then read":
@@ -136,11 +137,64 @@ exports[`the page, page by page > a failure, with its trace opened at the failin
 - group: Report, as the test runner shows it"
 `;
 
+exports[`the page, page by page > a flow before it has run 1`] = `
+"- main:
+  - heading "read a renamed item" [level=1]
+  - text: NOT RUN flow from code · 2 steps
+  - button "Run"
+  - button "Edit a copy"
+  - button "Copy as code"
+  - text: Steps, linked by what each refers to click a step to see its input
+  - img "Steps of read a renamed item":
+    - button "Step 1, items.create": STEP 01 ANY items.create as owner
+    - button "Step 2, items.get": STEP 02 EXPECT SUCCESS items.get as owner · uses step 1
+  - complementary "Step 1":
+    - text: Step 1
+    - heading "items.create" [level=3]
+    - text: as owner · expects any
+    - heading "Input" [level=4]
+    - term: name
+    - definition: made up
+    - button "About items.create ›""
+`;
+
+exports[`the page, page by page > an endpoint before it has run 1`] = `
+"- main:
+  - heading "items.update" [level=1]
+  - text: NOT RUN endpoint write · 2 fields
+  - button "Run"
+  - button "New flow from here"
+  - text: "It takes ids: id (item). On its own it gets made-up ones, which mostly come back not found. To get further, run it as a chain with endpoints that make them, or start a flow from here. Input made up from its schema, fresh each run"
+  - table:
+    - rowgroup:
+      - row "Field Type":
+        - columnheader "Field"
+        - columnheader "Type"
+        - columnheader
+    - rowgroup:
+      - row "id uuid string item":
+        - cell "id"
+        - cell "uuid string"
+        - cell "item"
+      - row "name string":
+        - cell "name"
+        - cell "string"
+        - cell
+  - complementary "Links":
+    - text: Links through the ids it takes and makes
+    - heading "Takes" [level=4]
+    - text: id, the id of a item made by
+    - button "items.create"
+    - heading "Makes" [level=4]
+    - text: Nothing other endpoints take."
+`;
+
 exports[`the page, page by page > an endpoint whose calls never succeeded 1`] = `
 "- main:
   - heading "items.get" [level=1]
   - text: PASSED endpoint 3 runs · 3 calls
   - button "Run again"
+  - button "New flow from here"
   - button "Export JSON"
   - text: "No call succeeded. Every call came back not found, so the code after the lookup never ran. Endpoints that take ids rarely get past that on their own: try them as chains, or in a flow that makes what they need first. Steps, linked by what each refers to click a step to inspect it"
   - img "Steps of items.get":
@@ -191,7 +245,26 @@ exports[`the page, page by page > an endpoint whose calls never succeeded 1`] = 
     - heading "Times" [level=4]
     - img: 0 ms 5.0 ms
     - heading "How its calls were sorted" [level=4]
-    - text: success 0 denied 0 not-found 3 invalid 0 refused 0 crash 0 skipped 0"
+    - text: success 0 denied 0 not-found 3 invalid 0 refused 0 crash 0 skipped 0
+  - complementary "Links":
+    - text: Links through the ids it takes and makes
+    - heading "Takes" [level=4]
+    - text: id, the id of a item made by
+    - button "items.create"
+    - heading "Makes" [level=4]
+    - text: Nothing other endpoints take.
+  - text: Input
+  - table:
+    - rowgroup:
+      - row "Field Type":
+        - columnheader "Field"
+        - columnheader "Type"
+        - columnheader
+    - rowgroup:
+      - row "id uuid string item":
+        - cell "id"
+        - cell "uuid string"
+        - cell "item""
 `;
 
 exports[`the page, page by page > before anything has run 1`] = `
@@ -199,7 +272,7 @@ exports[`the page, page by page > before anything has run 1`] = `
   - heading "Pick what to check" [level=1]
   - text: zodzilla makes up inputs from your schemas, calls your app with them as each actor, and simplifies whatever breaks down to the smallest case. 1
   - heading "Pick" [level=3]
-  - paragraph: Tick flows or endpoints on the left, or a whole group. / filters them.
+  - paragraph: Tick flows or endpoints on the left, or a whole group. / filters them, and Flows and Endpoints show what each one does.
   - text: "2"
   - heading "Run" [level=3]
   - paragraph: Press Run, or ⌘K to find and run anything. Endpoints run one at a time, or together as chains.
@@ -214,6 +287,8 @@ exports[`the page, page by page > before anything has run 2`] = `
   - button "Search or run… ⌘K"
   - navigation "Pages":
     - button "Overview"
+    - button "Flows 2"
+    - button "Endpoints 4"
     - button "Failures 0"
     - button "New flow"
   - text: Checks 6
@@ -257,11 +332,97 @@ exports[`the page, page by page > the command palette 1`] = `
   - combobox "Search checks and actions" [expanded]: item
   - listbox:
     - text: Checks
-    - option "items.create ↵ run" [selected]
+    - option "items.create ↵ open · ⌘↵ run" [selected]
     - option "items.get ↵ open · ⌘↵ run"
-    - option "items.update ↵ run"
+    - option "items.update ↵ open · ⌘↵ run"
     - option "read a renamed item ↵ open · ⌘↵ run"
   - text: ↑↓ move ↵ open ⌘↵ run esc close"
+`;
+
+exports[`the page, page by page > the endpoints, with what each takes and makes 1`] = `
+"- main:
+  - heading "Endpoints" [level=1]
+  - text: 4 endpoints in 2 groups · 0 read, 4 write
+  - button "Run one at a time" [disabled]
+  - button "Run as chains" [disabled]
+  - button "New flow from them" [disabled]
+  - paragraph: "Pick endpoints to run them. One at a time, each gets made-up input from its schema. Endpoints that take ids rarely get past “not found” on their own: run them as chains, or start a flow from them, which makes the ids first."
+  - searchbox "Filter endpoints"
+  - group "Reads or writes":
+    - button "All 4" [pressed]
+    - button "Read 0"
+    - button "Write 4"
+  - group "Status":
+    - button "Any 4" [pressed]
+    - button "Failed 0"
+    - button "Passed 1"
+    - button "Not run 3"
+  - table:
+    - rowgroup:
+      - row "Select every endpoint shown Endpoint Kind Input Takes Makes Status Calls p95 ms":
+        - columnheader "Select every endpoint shown":
+          - checkbox "Select every endpoint shown"
+        - columnheader "Endpoint"
+        - columnheader "Kind"
+        - columnheader "Input"
+        - columnheader "Takes"
+        - columnheader "Makes"
+        - columnheader "Status"
+        - columnheader "Calls"
+        - columnheader "p95 ms"
+    - rowgroup:
+      - row "Select every endpoint in items items 3":
+        - cell "Select every endpoint in items":
+          - checkbox "Select every endpoint in items"
+        - cell "items 3"
+      - row "Select items.create items.create write name – item NOT RUN – –":
+        - cell "Select items.create":
+          - checkbox "Select items.create"
+        - cell "items.create"
+        - cell "write"
+        - cell "name"
+        - cell "–"
+        - cell "item"
+        - cell "NOT RUN"
+        - cell "–"
+        - cell "–"
+      - row "Select items.get items.get write id item – PASSED 3 5.0":
+        - cell "Select items.get":
+          - checkbox "Select items.get"
+        - cell "items.get"
+        - cell "write"
+        - cell "id"
+        - cell "item"
+        - cell "–"
+        - cell "PASSED"
+        - cell "3"
+        - cell "5.0"
+      - row "Select items.update items.update write id, name item – NOT RUN – –":
+        - cell "Select items.update":
+          - checkbox "Select items.update"
+        - cell "items.update"
+        - cell "write"
+        - cell "id, name"
+        - cell "item"
+        - cell "–"
+        - cell "NOT RUN"
+        - cell "–"
+        - cell "–"
+      - row "Select every endpoint in users users 1":
+        - cell "Select every endpoint in users":
+          - checkbox "Select every endpoint in users"
+        - cell "users 1"
+      - row "Select users.list users.list write – – user NOT RUN – –":
+        - cell "Select users.list":
+          - checkbox "Select users.list"
+        - cell "users.list"
+        - cell "write"
+        - cell "–"
+        - cell "–"
+        - cell "user"
+        - cell "NOT RUN"
+        - cell "–"
+        - cell "–""
 `;
 
 exports[`the page, page by page > the failures 1`] = `
@@ -394,10 +555,39 @@ exports[`the page, page by page > the flow editor, with a flow being made 1`] = 
   - button "Cancel"
   - text: Preview 3 steps
   - img "Steps of rename what was made":
-    - button "Step 1, items.create": STEP 01 ANY items.create as owner · 0 calls · p95 – ms
-    - button "Step 2, items.update": STEP 02 ANY items.update as owner · 0 calls · p95 – ms
-    - button "Step 3, items.get": STEP 03 EXPECT SUCCESS items.get as owner · 0 calls · p95 – ms
+    - button "Step 1, items.create": STEP 01 ANY items.create as owner
+    - button "Step 2, items.update": STEP 02 ANY items.update as owner · uses step 1
+    - button "Step 3, items.get": STEP 03 EXPECT SUCCESS items.get as owner · uses step 2
   - text: "As code for a test const renameWhatWasMade = zz.flow('rename what was made', ({ step }) => { const step1 = step(endpoint('items.create'), {}, { as: 'owner' }) const step2 = step(endpoint('items.update'), { id: step1.id }, { as: 'owner' }) step(endpoint('items.get'), { id: step2.id }, { as: 'owner', expect: 'success' }) })""
+`;
+
+exports[`the page, page by page > the flows, with their steps 1`] = `
+"- main:
+  - heading "Flows" [level=1]
+  - text: 2 flows · 2 from code, 0 made here
+  - button "Run all 2"
+  - button "New flow"
+  - paragraph: A flow calls endpoints in turn, as the actors you give, and each step can use what earlier ones returned. Every run makes up fresh input, and a failure comes simplified to the fewest steps and smallest values that still fail.
+  - region "make then read":
+    - checkbox "Select make then read"
+    - text: PASSED
+    - button "make then read"
+    - text: code 2 steps · 4 runs · 8 calls · p95 14 ms
+    - button "Run make then read": Run
+    - button "Edit a copy of make then read": Edit a copy
+    - list "Steps":
+      - listitem: 1 items.create as owner
+      - listitem: → 2 items.get as owner SUCCESS ← 1
+  - region "read a renamed item":
+    - checkbox "Select read a renamed item"
+    - text: FAILED
+    - button "read a renamed item"
+    - text: code 2 steps · 1 run · 3 calls · p95 9.0 ms
+    - button "Run read a renamed item": Run
+    - button "Edit a copy of read a renamed item": Edit a copy
+    - list "Steps":
+      - listitem: 1 items.create as owner
+      - listitem: → 2 items.get as owner SUCCESS ← 1"
 `;
 
 exports[`the page, page by page > the overview, after three checks 1`] = `
@@ -478,6 +668,8 @@ exports[`the page, page by page > the overview, after three checks 3`] = `
   - button "Search or run… ⌘K"
   - navigation "Pages":
     - button "Overview"
+    - button "Flows 2"
+    - button "Endpoints 4"
     - button "Failures 1"
     - button "New flow"
   - text: Checks 6
@@ -493,18 +685,14 @@ exports[`the page, page by page > the overview, after three checks 3`] = `
   - button "+ New flow"
   - checkbox "Select make then read"
   - text: make then read 2 steps
-  - button "Show results for make then read": ›
   - checkbox "Select read a renamed item"
-  - text: read a renamed item 2 steps
-  - button "Show results for read a renamed item": ›
-  - text: Endpoints 4
+  - text: read a renamed item 2 steps Endpoints 4
   - checkbox "Select every endpoint in items"
   - button "items, 3 endpoints" [expanded]: items 1 ✓ 3
   - checkbox "Select items.create"
   - text: create
   - checkbox "Select items.get"
   - text: get
-  - button "Show results for items.get": ›
   - checkbox "Select items.update"
   - text: update
   - checkbox "Select every endpoint in users"

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import * as z from 'zod'
+import fc from 'fast-check'
+import { specOf } from '../src/flow.js'
 import { zz } from '../src/index.js'
 
 const Create = z.object({ name: z.string(), plan: z.enum(['free', 'pro']) })
@@ -28,7 +30,7 @@ function projects() {
       }
       return { id: input.projectId }
     }),
-  ]
+  ] as const
 }
 
 const spec: zz.FlowSpec = {
@@ -65,6 +67,22 @@ describe('flows from a spec', () => {
       ['projects.share', 'owner', 20, 0],
       ['projects.get', 'stranger', 20, 0],
     ])
+  })
+
+  test('a flow from code reads back as a spec, leaving out fields zz.gen makes up, and runs the same', async () => {
+    const [create, share, get] = projects()
+    const flow = zz.flow('share a project', ({ step }) => {
+      const made = step(create, { name: zz.gen(fc.constant('x')), plan: 'pro' })
+      step(get, { projectId: made.project.id }, { as: 'stranger', expect: 'denied' })
+      step(share, { projectId: made.project.id, user: { id: 'stranger' } })
+      step(get, { projectId: made.project.id }, { as: 'stranger', expect: 'success' })
+    })
+    expect(specOf(flow)).toEqual(spec)
+    const stats = await zz.checkFlow(zz.flowFromSpec(specOf(flow), projects()), {
+      actors: { owner: {}, stranger: {} },
+      numRuns: 5,
+    })
+    expect(stats.steps.map((s) => s.outcomes.success + s.outcomes.denied)).toEqual([5, 5, 5, 5])
   })
 
   test('says what is wrong with a spec, naming the step', () => {

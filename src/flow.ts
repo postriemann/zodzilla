@@ -6,6 +6,7 @@ import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from '
 import { kindOfKey, resourceOf } from './links.js'
 import { Offline } from './offline.js'
 import type { Options } from './options.js'
+import type { FlowSpec } from './flow-spec.js'
 import { type IdPoolOptions, type Pool, type PoolEntry, draw, idsIn, isId, poolFrom } from './pool.js'
 import { clip, parseJson } from './requests.js'
 import {
@@ -1109,6 +1110,63 @@ function dependentsOf(flow: Flow): Set<number>[] {
     }
   })
   return dependents
+}
+
+/**
+ * A flow from code as a spec: its steps, their actors and expectations, and the fields they fix, with references
+ * as { $ref } and fields made by zz.gen left out, as made up. For showing a flow, and copying it into an editor
+ */
+export function specOf(flow: Flow): FlowSpec {
+  return {
+    name: flow.name,
+    steps: flow.steps.map((step) => {
+      const input = specInput(step.template)
+      return {
+        endpoint: step.endpoint.name,
+        ...(step.as === undefined ? {} : { as: step.as }),
+        ...(step.expect === 'any' ? {} : { expect: step.expect }),
+        ...(input === undefined ? {} : { input: input as Record<string, unknown> }),
+      }
+    }),
+  }
+}
+
+const MADE_UP = Symbol('made up')
+
+function specInput(template: Template): unknown {
+  switch (template.kind) {
+    case 'none':
+      return undefined
+    case 'gen':
+      return MADE_UP
+    case 'ref':
+      return { $ref: { step: template.ref.step + 1, path: [...template.ref.path] } }
+    case 'value':
+      return asJson(template.value)
+    case 'array':
+      return template.items.map((item) => {
+        const value = specInput(item)
+        return value === MADE_UP ? null : value
+      })
+    case 'object':
+      return Object.fromEntries(
+        template.fields.flatMap(([key, field]) => {
+          const value = specInput(field)
+          return value === MADE_UP ? [] : [[key, value]]
+        }),
+      )
+  }
+}
+
+/** Each step's shape, as a page draws a flow: who it runs as, what it expects, and the steps it refers to */
+export function shapeOf(flow: Flow, defaultActor: string) {
+  return flow.steps.map((step, i) => ({
+    step: i + 1,
+    endpoint: step.endpoint.name,
+    as: step.as ?? defaultActor,
+    expect: step.expect,
+    after: [...new Set(refsIn(step.template))].sort((a, b) => a - b).map((n) => n + 1),
+  }))
 }
 
 function refsIn(template: Template): number[] {
