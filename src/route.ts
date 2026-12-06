@@ -8,8 +8,10 @@ import {
   type Note,
   type Presentation,
   type Settings,
+  Failures,
   frames,
   fromEnvironment,
+  maxFailuresFrom,
   newStats,
   requireSuccesses,
   runPass,
@@ -78,6 +80,11 @@ export interface RouteOptions<S extends Schema> extends Options {
   seed?: number
   /** How many simpler requests to try once one fails, before reporting the simplest so far. Default 1000 */
   maxShrinks?: number
+  /**
+   * How many different ways of failing to look for before stopping. Default 1: the check stops at its first
+   * failure. Above that it keeps going, and reports each different failure with its own replay
+   */
+  maxFailures?: number
 }
 
 /** Headers, or a function that works them out for each request */
@@ -130,7 +137,9 @@ export async function checkRoute<S extends Schema>(
     callSite: frames(new Error()),
     ...fromEnvironment(subject, options),
     maxShrinks: options.maxShrinks,
+    maxFailures: maxFailuresFrom(options.maxFailures),
   }
+  const found = new Failures(settings)
   if (acceptsAnything(schema)) {
     warnOnce(
       schema,
@@ -222,12 +231,19 @@ export async function checkRoute<S extends Schema>(
     },
     (text) => presentBody({ text, value: JSON.parse(text) }),
     settings,
+    found,
   )
-  requireSuccesses(stats.valid, options.minSuccesses, settings, {
-    inputs: 'valid bodies sent to',
-    verb: 'got',
-    option: 'allowStatus',
-  })
+  requireSuccesses(
+    stats.valid,
+    options.minSuccesses,
+    settings,
+    {
+      inputs: 'valid bodies sent to',
+      verb: 'got',
+      option: 'allowStatus',
+    },
+    found,
+  )
 
   await runPass(
     'invalid',
@@ -258,9 +274,13 @@ export async function checkRoute<S extends Schema>(
     },
     presentBody,
     settings,
+    found,
   )
 
-  if (!options.auth) return stats
+  if (!options.auth) {
+    found.report()
+    return stats
+  }
   const auth = options.auth
   const turnedAway = (stats.auth = { runs: 0, rejected: {} })
   await runPass(
@@ -274,7 +294,10 @@ export async function checkRoute<S extends Schema>(
       const reply = await send(text, credentials)
       const what = `a request with ${phrase}`
       const notes: Note[] = [['credentials', phrase === 'no credentials' ? 'none' : phrase.replace(/^its /, '')]]
-      if ('error' in reply) throw new Verdict(`${subject} threw on ${what}`, { thrown: reply.error, notes })
+      // Kinds leave out how the credentials were broken, which is often not what matters
+      if ('error' in reply) {
+        throw new Verdict(`${subject} threw on ${what}`, { thrown: reply.error, notes, kind: 'threw' })
+      }
       const rejected = auth.rejectStatus
         ? auth.rejectStatus.includes(reply.status)
         : reply.status >= 400 && reply.status < 500
@@ -286,7 +309,12 @@ export async function checkRoute<S extends Schema>(
           throw new Verdict(
             `${subject} let in ${what}, which got ${reply.status} just as good credentials do. ` +
               `If ${reply.status} is also how it turns bad credentials away, set auth.rejectStatus`,
-            { notes: [...notes, ...replyNotes(reply)], thrown: reply.logged, thrownBy: 'Logged while handling it' },
+            {
+              notes: [...notes, ...replyNotes(reply)],
+              thrown: reply.logged,
+              thrownBy: 'Logged while handling it',
+              kind: 'let in',
+            },
           )
         }
       }
@@ -302,12 +330,15 @@ export async function checkRoute<S extends Schema>(
         notes: [...notes, ...replyNotes(reply)],
         thrown: reply.logged,
         thrownBy: 'Logged while handling it',
+        kind: reply.status < 400 ? 'let in' : `got ${reply.status}`,
       })
     },
     // A pinned body can't bring back broken credentials, so there's no `always test it` line
     ([text]) => ({ ...presentBody({ text, value: JSON.parse(text) }), pin: undefined }),
     settings,
+    found,
   )
+  found.report()
   return stats
 }
 

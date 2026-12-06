@@ -9,8 +9,10 @@ import {
   type Note,
   type Settings,
   errorName,
+  Failures,
   frames,
   fromEnvironment,
+  maxFailuresFrom,
   newStats,
   requireSuccesses,
   runPass,
@@ -53,6 +55,11 @@ interface SharedOptions<S extends Schema> extends Options {
   seed?: number
   /** How many simpler inputs to try once one fails, before reporting the simplest so far. Default 1000 */
   maxShrinks?: number
+  /**
+   * How many different ways of failing to look for before stopping. Default 1: the check stops at its first
+   * failure. Above that it keeps going, and reports each different failure with its own replay
+   */
+  maxFailures?: number
 }
 
 export interface CheckOptions<S extends Schema> extends SharedOptions<S> {
@@ -121,7 +128,9 @@ async function checkAs(
     callSite: frames(new Error()),
     ...fromEnvironment(subject, options),
     maxShrinks: options.maxShrinks,
+    maxFailures: maxFailuresFrom(options.maxFailures),
   }
+  const found = new Failures(settings)
   const schema = options.input
   // A .catch() or z.unknown() makes every value valid, so there's no bad input, and good input is anything
   const anything = acceptsAnything(schema)
@@ -168,15 +177,25 @@ async function checkAs(
     },
     shown,
     settings,
+    found,
   )
-  requireSuccesses(stats.valid, options.minSuccesses, settings, {
-    inputs: 'valid inputs to',
-    verb: 'threw',
-    option: 'allowErrors',
-  })
+  requireSuccesses(
+    stats.valid,
+    options.minSuccesses,
+    settings,
+    {
+      inputs: 'valid inputs to',
+      verb: 'threw',
+      option: 'allowErrors',
+    },
+    found,
+  )
 
   const rejects = options.given === 'parsed' || anything ? false : (options.rejects ?? 'zod-error')
-  if (rejects === false) return stats
+  if (rejects === false) {
+    found.report()
+    return stats
+  }
   const rejected =
     typeof rejects === 'function'
       ? rejects
@@ -202,7 +221,9 @@ async function checkAs(
     },
     (bad) => shown(bad.value),
     settings,
+    found,
   )
+  found.report()
   return stats
 }
 

@@ -502,6 +502,67 @@ describe('simplifying large arrays', () => {
   })
 })
 
+describe('maxFailures', () => {
+  const Page = z.object({ cursor: z.string() })
+  // Two bugs: the first hides the second unless the check keeps going
+  const listOrders = (raw: unknown) => {
+    const { cursor } = Page.parse(raw)
+    if (cursor === '') throw new TypeError('bug 1')
+    if (cursor.includes('\0')) throw new RangeError('bug 2')
+  }
+
+  test('by default, a check reports only its first failure', async () => {
+    const error = await failure(check(listOrders, { input: Page, numRuns: 300, seed: 1 }))
+    expect(error.message).toMatch(/^listOrders threw on valid input\n/)
+    expect(error.failures).toEqual([error])
+  })
+
+  test('keeps a check going, and reports each kind of failure with its own replay', async () => {
+    const error = await failure(check(listOrders, { input: Page, numRuns: 300, seed: 1, maxFailures: 5 }))
+    expect(error.message).toMatch(
+      /^listOrders failed in 2 different ways\n\n1 of 2, on \d+ runs?: listOrders threw on valid input\n/,
+    )
+    expect(error.message).toMatch(/\n\n2 of 2, on \d+ runs?: listOrders threw on valid input\n/)
+    expect(error.failures.map((f) => (f.thrown as Error).message).sort()).toEqual(['bug 1', 'bug 2'])
+    // Simplifying one kind of failure doesn't slide into the other: bug 2's input still has its NUL
+    const second = error.failures.find((f) => (f.thrown as Error).message === 'bug 2')!
+    expect((second.input as { cursor: string }).cursor).toContain('\0')
+    const again = await failure(check(listOrders, { input: Page, replay: second.replay }))
+    expect((again.thrown as Error).message).toBe('bug 2')
+    // The top-level fields are the first failure's
+    expect(error.replay).toBe(error.failures[0]!.replay)
+  })
+
+  test('stops at maxFailures', async () => {
+    const threeBugs = (raw: unknown) => {
+      const { cursor } = Page.parse(raw)
+      if (cursor === '') throw new TypeError('bug 1')
+      if (cursor.includes('\0')) throw new RangeError('bug 2')
+      if (cursor.length > 3) throw new SyntaxError('bug 3')
+    }
+    const error = await failure(check(threeBugs, { input: Page, numRuns: 300, seed: 1, maxFailures: 2 }))
+    expect(error.failures).toHaveLength(2)
+  })
+
+  test('collects across passes', async () => {
+    const careless = (raw: unknown) => (raw as { cursor: string }).cursor.trim() || undefined
+    const error = await failure(check(careless, { input: Page, numRuns: 200, seed: 1, maxFailures: 5 }))
+    expect(new Set(error.failures.map((f) => f.pass))).toEqual(new Set(['invalid']))
+    const both = (raw: unknown) => {
+      if ((raw as { cursor?: unknown })?.cursor === '') throw new TypeError('bug 1')
+      return 'ok'
+    }
+    const twoPasses = await failure(check(both, { input: Page, numRuns: 200, seed: 1, maxFailures: 5 }))
+    expect(twoPasses.failures.map((f) => f.pass)).toEqual(['valid', 'invalid'])
+  })
+
+  test('must be a whole number of at least 1', async () => {
+    await expect(check(listOrders, { input: Page, maxFailures: 0 })).rejects.toThrow(
+      /maxFailures should be a whole number of at least 1/,
+    )
+  })
+})
+
 describe('the environment', () => {
   const buggy = (raw: unknown) => Order.parse(raw).coupon!.length
   const counted = () => {

@@ -223,6 +223,18 @@ describe('checkRoute fails, with a report', () => {
     })
   })
 
+  test('with maxFailures, different crashes behind the same 500 are told apart', async () => {
+    const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => {
+      const { coupon, items } = c.req.valid('json')
+      if (coupon?.trim() === '') throw new TypeError('blank coupon')
+      if (items.length > 1) throw new RangeError('one item per order')
+      return c.json({}, 201)
+    })
+    const error = await failure(checkRoute(app.fetch, { ...post, numRuns: 300, seed: 1, maxFailures: 3 }))
+    expect(error.message).toMatch(/^POST \/orders failed in 2 different ways\n/)
+    expect(error.failures.map((f) => (f.thrown as Error).name).sort()).toEqual(['RangeError', 'TypeError'])
+  })
+
   test("when the response doesn't match the response schema", async () => {
     const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) =>
       c.json({ id: 1, units: 'lots' }, 201),

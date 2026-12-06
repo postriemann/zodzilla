@@ -17,9 +17,14 @@ export class CheckFailure extends Error {
     readonly replay: string,
     /** What the code threw (or logged), if anything. Not `cause`, which test runners print again in full */
     readonly thrown?: unknown,
+    failures?: readonly CheckFailure[],
   ) {
     super(message)
+    this.failures = failures ?? [this]
   }
+
+  /** One failure for each different way the check failed, under maxFailures. Otherwise just this one */
+  readonly failures: readonly CheckFailure[]
 }
 
 export type Note = [label: string, text: string]
@@ -29,15 +34,18 @@ export class Verdict extends Error {
   readonly thrown: unknown
   readonly thrownBy: string | undefined
   readonly notes: Note[]
+  /** What went wrong, for telling failures apart, when the headline says more than that */
+  readonly kind: string
 
   constructor(
     headline: string,
-    { thrown, thrownBy, notes = [] }: { thrown?: unknown; thrownBy?: string; notes?: Note[] },
+    { thrown, thrownBy, notes = [], kind }: { thrown?: unknown; thrownBy?: string; notes?: Note[]; kind?: string },
   ) {
     super(headline)
     this.thrown = thrown
     this.thrownBy = thrownBy
     this.notes = notes
+    this.kind = kind ?? headline
   }
 }
 
@@ -87,9 +95,10 @@ export function requireSuccesses(
   minSuccesses: number | undefined,
   { subject, replay, callSite }: Settings,
   how: { inputs: string; verb: string; option: string },
+  found: Failures,
 ) {
-  // A replay sends one input, which may well be refused
-  if (replay || !runs || succeeded >= (minSuccesses ?? 1)) return
+  // A replay sends one input, which may well be refused, and a pass that failed has said enough
+  if (replay || !runs || succeeded >= (minSuccesses ?? 1) || found.has('valid')) return
   const counts = Object.entries(refused).sort(([, a], [, b]) => b - a)
   const listed =
     counts.length === 1 && succeeded === 0
@@ -107,8 +116,72 @@ export function requireSuccesses(
   }
   const headline = `${succeeded ? `Only ${succeeded}` : 'None'} ${which} succeeded, fewer than minSuccesses (${minSuccesses})`
   const failure = new CheckFailure([headline, '', row(['refused', refusals])].join('\n'), 'valid', undefined, '')
-  failure.stack = [`${failure.name}: ${failure.message}`, ...callSite].join('\n')
-  throw failure
+  found.add({ pass: 'valid', signature: 'minSuccesses', failure, location: callSite, runs: runs - succeeded })
+}
+
+interface Group {
+  pass: Pass
+  /** What makes another failure the same as this one */
+  signature: string
+  failure: CheckFailure
+  /** The stack for the report: where the code threw, or the check call */
+  location: string[]
+  /** How many runs failed this way */
+  runs: number
+}
+
+/** The failures a check has found so far, one for each different way it failed, across its passes */
+export class Failures {
+  private readonly groups: Group[] = []
+
+  constructor(private readonly settings: Settings) {}
+
+  /** Whether to keep going after a failure, to find failures of other kinds */
+  get collecting() {
+    return this.settings.maxFailures > 1 && !this.settings.replay
+  }
+
+  get full() {
+    return this.groups.length >= this.settings.maxFailures
+  }
+
+  has(pass: Pass) {
+    return this.groups.some((group) => group.pass === pass)
+  }
+
+  /** The signatures of failures found in `pass`, each with a way to count another run that failed like it */
+  known(pass: Pass): Map<string, () => void> {
+    return new Map(
+      this.groups.filter((group) => group.pass === pass).map((group) => [group.signature, () => void group.runs++]),
+    )
+  }
+
+  add(group: Group) {
+    this.groups.push(group)
+  }
+
+  /** Throws a CheckFailure for whatever has been found: the failure itself, or a report with a section for each */
+  report() {
+    const { groups } = this
+    if (!groups.length) return
+    const [first] = groups as [Group, ...Group[]]
+    let failure = first.failure
+    if (groups.length > 1) {
+      const sections = groups.map(
+        (group, i) => `${i + 1} of ${groups.length}, on ${plural(group.runs, 'run')}: ${group.failure.message}`,
+      )
+      failure = new CheckFailure(
+        [`${this.settings.subject} failed in ${groups.length} different ways`, ...sections].join('\n\n'),
+        first.failure.pass,
+        first.failure.input,
+        first.failure.replay,
+        first.failure.thrown,
+        groups.map((group) => group.failure),
+      )
+    }
+    failure.stack = [`${failure.name}: ${failure.message}`, ...first.location].join('\n')
+    throw failure
+  }
 }
 
 export interface Settings {
@@ -120,6 +193,17 @@ export interface Settings {
   seed: number | undefined
   /** How many times to try a simpler input once one fails, before reporting the simplest so far */
   maxShrinks: number | undefined
+  /** How many different ways of failing to find before stopping */
+  maxFailures: number
+}
+
+/** maxFailures from the options, checked */
+export function maxFailuresFrom(value: number | undefined): number {
+  if (value === undefined) return 1
+  if (!Number.isInteger(value) || value < 1) {
+    throw new ZodzillaError(`maxFailures should be a whole number of at least 1, not ${String(value)}`)
+  }
+  return value
 }
 
 // Plenty for code that answers in microseconds, and a few seconds for an endpoint that queries a database
@@ -133,59 +217,119 @@ export interface Presentation {
   pin?: string
 }
 
+/**
+ * Runs one pass of a check, adding what fails to `found`. Under maxFailures, it then runs the pass again from
+ * the same seed, with failures like ones already found counted rather than failing, until a run fails in a new
+ * way or the runs are used up. Simplifying a failure then only accepts simpler inputs that fail the same way,
+ * so one bug doesn't turn into another as it shrinks
+ */
 export async function runPass<T>(
   pass: Pass,
   arb: fc.Arbitrary<T>,
   examples: T[],
   property: (value: T) => Promise<void>,
   present: (value: T) => Presentation,
-  { subject, callSite, replay, numRuns, seed, maxShrinks = MAX_SHRINKS }: Settings,
+  settings: Settings,
+  found: Failures,
 ): Promise<void> {
-  if (replay && replay.pass !== pass) return
-  // Once a run fails, each call is a try at a simpler input. Past maxShrinks, every try passes without
-  // calling the code, so shrinking ends with the simplest input found so far
-  let tries: number | undefined
-  let stopped = false
-  const capped = async (value: T) => {
-    if (tries !== undefined && tries++ >= maxShrinks) return void (stopped = true)
-    try {
-      await property(value)
-    } catch (error) {
-      tries ??= 0
-      throw error
+  const { replay, numRuns, maxShrinks = MAX_SHRINKS } = settings
+  if ((replay && replay.pass !== pass) || found.full) return
+  const { collecting } = found
+  let seed = settings.seed
+  // Runs up to this one have been seen in an earlier round, and either passed or failed in a known way
+  let seen = 0
+  for (;;) {
+    const known = found.known(pass)
+    let run = 0
+    // Once a run fails, each call is a try at a simpler input. Past maxShrinks, every try passes without
+    // calling the code, so shrinking ends with the simplest input found so far
+    let tries: number | undefined
+    let stopped = false
+    let signature: string | undefined
+    const capped = async (value: T) => {
+      if (tries === undefined && ++run <= seen) return
+      if (tries !== undefined && tries++ >= maxShrinks) return void (stopped = true)
+      try {
+        await property(value)
+      } catch (error) {
+        if (collecting && error instanceof Verdict) {
+          const its = signatureOf(pass, error)
+          if (tries === undefined) {
+            const count = known.get(its)
+            if (count) return count()
+          } else if (its !== signature) {
+            return
+          }
+          signature = its
+        }
+        tries ??= 0
+        throw error
+      }
     }
+    const details = await fc.check(fc.asyncProperty(arb, capped), {
+      // Examples stay in when replaying: they're part of what the path counts
+      examples: examples.map((example): [T] => [example]),
+      ...(replay
+        ? { seed: replay.seed, path: replay.path, endOnFailure: true }
+        : { ...(numRuns === undefined ? {} : { numRuns }), ...(seed === undefined ? {} : { seed }) }),
+    })
+    if (!details.failed) return
+    const verdict = details.errorInstance
+    // Anything else escaped from zodzilla or fast-check itself, so surface it untouched
+    if (!(verdict instanceof Verdict) || !details.counterexample) throw verdict
+    const { input, rows, pin } = present(details.counterexample[0])
+    const token = `${pass}:${details.seed}:${compactPath(details.counterexamplePath ?? '')}`
+    const simplified =
+      (details.numShrinks ? `, then simplified ${plural(details.numShrinks, 'time')}` : '') +
+      (stopped ? `, stopping at maxShrinks (${plural(maxShrinks, 'try', 'tries')})` : '')
+    const lines = [
+      verdict.message,
+      '',
+      ...[...rows, ...verdict.notes].map(row),
+      row(['found', `on run ${details.numRuns}${simplified}`]),
+      row(['rerun just this', `replay: '${token}'`]),
+      ...(pin === undefined ? [] : [row(['always test it', `examples: [${pin}]`])]),
+    ]
+    const { thrown } = verdict
+    if (thrown !== undefined) {
+      lines.push('', `${verdict.thrownBy ?? `Thrown by ${settings.subject}`}: ${describeThrown(thrown)}`)
+    }
+    const failure = new CheckFailure(lines.join('\n'), pass, input, token, thrown)
+    // Point the stack (and test runners' code frames) at where the code threw, or else at the check call
+    const location = whereThrown(thrown)
+    found.add({
+      pass,
+      signature: signature ?? signatureOf(pass, verdict),
+      failure,
+      location: location.length ? location : settings.callSite,
+      runs: 1,
+    })
+    if (!collecting || found.full) return
+    seen = details.numRuns
+    seed = details.seed
   }
-  const details = await fc.check(fc.asyncProperty(arb, capped), {
-    // Examples stay in when replaying: they're part of what the path counts
-    examples: examples.map((example): [T] => [example]),
-    ...(replay
-      ? { seed: replay.seed, path: replay.path, endOnFailure: true }
-      : { ...(numRuns === undefined ? {} : { numRuns }), ...(seed === undefined ? {} : { seed }) }),
-  })
-  if (!details.failed) return
-  const verdict = details.errorInstance
-  // Anything else escaped from zodzilla or fast-check itself, so surface it untouched
-  if (!(verdict instanceof Verdict) || !details.counterexample) throw verdict
-  const { input, rows, pin } = present(details.counterexample[0])
-  const token = `${pass}:${details.seed}:${compactPath(details.counterexamplePath ?? '')}`
-  const simplified =
-    (details.numShrinks ? `, then simplified ${plural(details.numShrinks, 'time')}` : '') +
-    (stopped ? `, stopping at maxShrinks (${plural(maxShrinks, 'try', 'tries')})` : '')
-  const lines = [
-    verdict.message,
-    '',
-    ...[...rows, ...verdict.notes].map(row),
-    row(['found', `on run ${details.numRuns}${simplified}`]),
-    row(['rerun just this', `replay: '${token}'`]),
-    ...(pin === undefined ? [] : [row(['always test it', `examples: [${pin}]`])]),
-  ]
-  const { thrown } = verdict
-  if (thrown !== undefined) lines.push('', `${verdict.thrownBy ?? `Thrown by ${subject}`}: ${describeThrown(thrown)}`)
-  const failure = new CheckFailure(lines.join('\n'), pass, input, token, thrown)
-  // Point the stack (and test runners' code frames) at where the code threw, or else at the check call
-  const location = whereThrown(thrown)
-  failure.stack = [`${failure.name}: ${failure.message}`, ...(location.length ? location : callSite)].join('\n')
-  throw failure
+}
+
+/**
+ * What makes two failures the same: the pass and what went wrong, and for an error, its classes, its message
+ * with numbers, quoted text and ids taken out, and where it was thrown
+ */
+function signatureOf(pass: Pass, verdict: Verdict): string {
+  const parts = [pass, verdict.kind]
+  if (verdict.thrown !== undefined) {
+    const chain = causes(verdict.thrown).slice(0, MAX_CAUSES)
+    const deepest = chain.at(-1)
+    const message = deepest instanceof Error ? deepest.message : typeof deepest === 'string' ? deepest : ''
+    parts.push(
+      chain.map(errorName).join(' <- '),
+      message
+        .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '"…"')
+        .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/gi, '#')
+        .replace(/\d+/g, '#'),
+      whereThrown(verdict.thrown)[0]?.trim() ?? '',
+    )
+  }
+  return parts.join('\n')
 }
 
 // Wrappers like "Something went wrong" hide the error that matters a few causes down, so reports follow the

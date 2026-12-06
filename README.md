@@ -133,6 +133,40 @@ ZODZILLA_REPLAY='POST /orders=valid:1:1:0*4:3:1' pnpm vitest
 
 Separate several with `;`. A check named there reruns just that request, whatever its own `replay` option says, and every other check runs as usual.
 
+## Finding more than one bug
+
+A check stops at its first failure, so a second bug stays hidden until the first is fixed. Set `maxFailures` to keep it going:
+
+```ts
+zz.check(listOrders, { input: ListOrders, maxFailures: 10 })
+```
+
+It then carries on after a failure, and sorts what fails by how: the pass (good input, bad input or auth), the status or what was wrong with the result, and for an error, its class and code, its message with numbers, quoted text and ids taken out, and the line that threw it. Each different failure gets simplified on its own, and keeps to its own kind of failure as it does, so it gets its own simplest input and replay:
+
+```
+CheckFailure: listOrders failed in 2 different ways
+
+1 of 2, on 13 runs: listOrders threw on valid input
+
+  input            {"cursor":"\u0000"}
+  found            on run 7, then simplified 2 times
+  rerun just this  replay: 'valid:1:6:1:1'
+  always test it   examples: [{"cursor":"\u0000"}]
+
+Thrown by listOrders: RangeError: bug 2 at 0
+
+2 of 2, on 18 runs: listOrders threw on valid input
+
+  input            {"cursor":""}
+  found            on run 20
+  rerun just this  replay: 'valid:1:19'
+  always test it   examples: [{"cursor":""}]
+
+Thrown by listOrders: TypeError: bug 1
+```
+
+The check stops once it has found `maxFailures` different failures, or used up its runs. `failures` on the `CheckFailure` lists one `CheckFailure` for each, and its other fields and code frame are the first one's.
+
 ## Bad requests
 
 An endpoint should turn a bad request away with a 400 (or a 422). This one reads the body without checking it:
@@ -363,6 +397,7 @@ Only `method`, `path` and `body` are needed.
 | `numRuns`      | How many good and how many bad requests to send. Default 100 each                                                     |
 | `seed`         | Send the same requests on every run                                                                                   |
 | `maxShrinks`   | How many simpler requests to try once one fails, before reporting the simplest so far. Default 1,000                  |
+| `maxFailures`  | How many different failures to look for. Default 1. See [Finding more than one bug](#finding-more-than-one-bug)       |
 
 ## Good to know
 
@@ -389,17 +424,17 @@ test('createOrder', () => zz.check(createOrder, { input: CreateOrder }))
 
 Good input must not make it throw. Bad input must make it throw a `ZodError`, or an error with one as its `cause`. Reports look the same as for endpoints.
 
-| Option                                                | What it's for                                                                                                                                                              |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `input`                                               | The Zod schema for the function's argument                                                                                                                                 |
-| `name`                                                | What reports call the function, when you pass a wrapper around the one you're testing                                                                                      |
-| `around`                                              | Wraps every call. See [Wrapping each call](#wrapping-each-call)                                                                                                            |
-| `output`                                              | A schema for what it returns                                                                                                                                               |
-| `allowErrors`                                         | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |
-| `minSuccesses`                                        | How many good inputs must not throw. Without it, zodzilla warns when every one throws an error from `allowErrors`                                                          |
-| `given: 'parsed'`                                     | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
-| `rejects`                                             | How it turns bad input away, if not with a `ZodError`: `'throws'` (any error that isn't a crash like a `TypeError`), a function that decides, or `false` to skip bad input |
-| `examples`, `replay`, `numRuns`, `seed`, `maxShrinks` | As for `checkRoute`                                                                                                                                                        |
+| Option                                                               | What it's for                                                                                                                                                              |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`                                                              | The Zod schema for the function's argument                                                                                                                                 |
+| `name`                                                               | What reports call the function, when you pass a wrapper around the one you're testing                                                                                      |
+| `around`                                                             | Wraps every call. See [Wrapping each call](#wrapping-each-call)                                                                                                            |
+| `output`                                                             | A schema for what it returns                                                                                                                                               |
+| `allowErrors`                                                        | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |
+| `minSuccesses`                                                       | How many good inputs must not throw. Without it, zodzilla warns when every one throws an error from `allowErrors`                                                          |
+| `given: 'parsed'`                                                    | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
+| `rejects`                                                            | How it turns bad input away, if not with a `ZodError`: `'throws'` (any error that isn't a crash like a `TypeError`), a function that decides, or `false` to skip bad input |
+| `examples`, `replay`, `numRuns`, `seed`, `maxShrinks`, `maxFailures` | As for `checkRoute`                                                                                                                                                        |
 
 ## Logs from other loggers
 
@@ -526,7 +561,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                            |
 | `fc`                              | fast-check                                                                                |
 
-A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay` and `thrown` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
+A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 
 Every check and generator also takes `overrides`, `extraKeys` (add unknown fields to some objects, default `true`), `maxRejections` (how many made-up values a strict rule can turn down in a row before zodzilla gives up, default 1000) and `maxDepth` (how deep `z.lazy` schemas nest, default 5).
 
