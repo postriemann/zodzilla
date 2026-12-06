@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import * as z from 'zod'
 import { createApp, CreateOrder, GetOrder, UpdateOrder, type User } from '../examples/tenants/src/app.js'
 import { CheckFailure, type Endpoint, type SuiteOptions, zz } from '../src/index.js'
-import { idsOf } from '../src/flows.js'
+import { idsOf } from '../src/links.js'
 
 /** The CheckFailure a suite run ends with */
 async function failure(run: Promise<unknown>): Promise<CheckFailure> {

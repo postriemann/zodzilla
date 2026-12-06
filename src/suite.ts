@@ -3,7 +3,7 @@ import { type CheckOptions, type Outcome, causedByZod, isCrash, isTrpcError } fr
 import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
 import { type InvalidInput, describeInvalid, invalid } from './invalid.js'
 import { type Isolation, changes, idLike, mask, Redactor, translate } from './isolation.js'
-import { type Flow, flowOf, placeIds } from './flows.js'
+import { type Links, linksOf, placeIds } from './links.js'
 import { leaked } from './leaks.js'
 import { Offline } from './offline.js'
 import { mixIn, type Options } from './options.js'
@@ -75,12 +75,12 @@ export interface Endpoint {
    * Ids a successful call gives later calls in a sequence, by kind, like { order: (out) => [out.id] }. Default:
    * the id in what it returns, of the kind its name is about, so orders.create gives an order
    */
-  produces?: Flow['produces']
+  produces?: Links['produces']
   /**
    * Input paths that take an id from an earlier call in a sequence, and of which kind, like { orderId: 'order' }.
    * Default: a field called id takes the kind the name is about, and one ending in Id or _id the kind it names
    */
-  consumes?: Flow['consumes']
+  consumes?: Links['consumes']
   options?: EndpointOptions
 }
 
@@ -290,7 +290,7 @@ async function suiteWith(
   // A replay that names some of the endpoints runs just those, single calls and runs of calls alike
   const named = endpoints.filter((endpoint) => fromEnvironment(endpoint.name, {}).replay)
   const selected = named.length ? named : endpoints
-  const flows = new Map(endpoints.map((endpoint) => [endpoint, flowOf(endpoint)]))
+  const flows = new Map(endpoints.map((endpoint) => [endpoint, linksOf(endpoint)]))
   // Worth running when something makes a kind of id without needing one, like orders.create or a list, and
   // something else takes that kind
   const linked = [...flows].some(([maker, made]) =>
@@ -1055,7 +1055,7 @@ const stepsOf = (run: FlowRun, maxSteps: number) => run.groups.flat().slice(0, m
  */
 async function checkSequences(
   endpoints: readonly Endpoint[],
-  flows: Map<Endpoint, Flow>,
+  flows: Map<Endpoint, Links>,
   options: SuiteOptions,
   { actors, callSite, deadline, isolation, guard }: Run,
   only: ReadonlySet<string> | undefined,
@@ -1290,7 +1290,7 @@ class ByStep extends fc.Arbitrary<Step> {
 /** An endpoint as a step in runs of calls: how to make its input, what ids it makes and takes, and its checks */
 interface SequenceStep {
   endpoint: Endpoint
-  flow: Flow
+  flow: Links
   inputs: fc.Arbitrary<unknown>
   checks: ReturnType<typeof checksFor>
 }
@@ -1305,7 +1305,7 @@ type Play = (
 ) => Promise<Note[]>
 
 /** The ids a successful call made, by kind, from what it returned */
-function produced(flow: Flow, output: unknown): [string, unknown[]][] {
+function produced(flow: Links, output: unknown): [string, unknown[]][] {
   return Object.entries(flow.produces).flatMap(([kind, ids]): [string, unknown[]][] => {
     try {
       const given = [...ids(output)].filter((id) => id !== undefined && id !== null)

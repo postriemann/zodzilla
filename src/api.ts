@@ -45,4 +45,4 @@ export {
 } from './suite.js'
 export { idLike, type Isolation } from './isolation.js'
 export { OfflineError } from './offline.js'
-export { type Flow, idsOf } from './flows.js'
+export { idsOf, type Links } from './links.js'

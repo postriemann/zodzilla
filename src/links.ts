@@ -2,8 +2,8 @@ import { type Path, type Schema, accepts, defOf, formatPath } from './internal.j
 import type { Matcher } from './options.js'
 import { locate, setAt } from './sequence.js'
 
-/** What an endpoint makes for later calls, and what it takes from earlier ones, from zz.suite's point of view */
-export interface Flow {
+/** What an endpoint makes for later calls, and what it takes from earlier ones: the ids that link calls */
+export interface Links {
   /** Ids a successful call gives, by kind */
   produces: Record<string, (output: unknown) => readonly unknown[]>
   /** Input paths that take an id, and of which kind, like { orderId: 'order' } */
@@ -56,16 +56,16 @@ function kindOfKey(key: string, resource: string): string | undefined {
 }
 
 /**
- * An endpoint's flow: what it says it produces and consumes, or what its name and input schema suggest. A
+ * An endpoint's links: what it says it produces and consumes, or what its name and input schema suggest. A
  * call gives the id in what it returns, of the kind its name is about, and a field called id, or ending in Id
  * or _id, takes one
  */
-export function flowOf(endpoint: {
+export function linksOf(endpoint: {
   name: string
   input: Schema
-  produces?: Flow['produces']
-  consumes?: Flow['consumes']
-}): Flow {
+  produces?: Links['produces']
+  consumes?: Links['consumes']
+}): Links {
   const resource = resourceOf(endpoint.name)
   const consumes: Record<string, string> = {}
   if (!endpoint.consumes) {
@@ -135,7 +135,7 @@ const MADE_UP_EVERY = 5
 export function placeIds(
   schema: Schema,
   input: unknown,
-  consumes: Flow['consumes'],
+  consumes: Links['consumes'],
   pools: ReadonlyMap<string, readonly unknown[]>,
   picks: readonly number[],
 ): unknown {
