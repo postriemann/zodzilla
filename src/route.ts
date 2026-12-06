@@ -31,14 +31,14 @@ export interface RouteOptions<S extends Schema> extends Options {
   /** If given, the JSON a valid body gets back (with a 2xx status) must match it */
   response?: Schema
   /** Statuses a valid body may get besides 2xx and 3xx, like [404, 409]. Anything else is a failure */
-  allowStatus?: number[]
+  allowStatus?: readonly number[]
   /**
    * How many valid bodies must succeed (a 2xx or 3xx), rather than get a status from allowStatus. Without it,
    * zodzilla warns when none do, since then the check only tested the endpoint turning bodies away
    */
   minSuccesses?: number
   /** Statuses an invalid body must get. Default [400, 422] */
-  rejectStatus?: number[]
+  rejectStatus?: readonly number[]
   /**
    * Headers to send with every request. content-type is already application/json. A function is called for each
    * request, with its method, path and body, for headers that change, like a token that expires or a signature
@@ -52,8 +52,11 @@ export interface RouteOptions<S extends Schema> extends Options {
   auth?: {
     /** Credential headers, like { authorization: `Bearer ${token}` }, or a function that works them out for each request */
     headers: HeaderSource
-    /** Statuses a request with missing or broken credentials must get. Default: any 4xx */
-    rejectStatus?: number[]
+    /**
+     * Statuses a request with missing or broken credentials must get. Default: any 4xx, except that a 4xx other
+     * than 401 or 403 that good credentials get too, for the same body, counts as letting the request in
+     */
+    rejectStatus?: readonly number[]
   }
   /**
    * Wraps every request, to time it, count it, or run it inside a transaction, without wrapping the handler.
@@ -261,6 +264,18 @@ export async function checkRoute<S extends Schema>(
       const rejected = auth.rejectStatus
         ? auth.rejectStatus.includes(reply.status)
         : reply.status >= 400 && reply.status < 500
+      // A 4xx that isn't about credentials, like a 404, may come from the handler after it let the request in.
+      // If good credentials get the same status for the same body, the broken ones made no difference
+      if (rejected && !auth.rejectStatus && reply.status !== 401 && reply.status !== 403) {
+        const control = await send(text)
+        if (!('error' in control) && control.status === reply.status) {
+          throw new Verdict(
+            `${subject} let in ${what}, which got ${reply.status} just as good credentials do. ` +
+              `If ${reply.status} is also how it turns bad credentials away, set auth.rejectStatus`,
+            { notes: [...notes, ...replyNotes(reply)], thrown: reply.logged, thrownBy: 'Logged while handling it' },
+          )
+        }
+      }
       if (rejected) return tally(turnedAway.rejected, String(reply.status))
       const headline =
         reply.status < 400

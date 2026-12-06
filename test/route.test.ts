@@ -361,6 +361,29 @@ describe('auth', () => {
     )
   })
 
+  test('one that gets a 4xx for valid bodies is checked against good credentials, to catch leniency', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    // Reads the token after the space, ignoring the scheme, then finds nothing for any body
+    const handler = async (request: Request) =>
+      new Response('', { status: (request.headers.get('authorization') ?? '').split(' ')[1] === 'key' ? 404 : 401 })
+    const route = {
+      method: 'POST',
+      path: '/x',
+      body: CreateOrder,
+      allowStatus: [404],
+      rejectStatus: [404],
+      auth: { headers: { authorization: 'Bearer key' } },
+    } as const
+    const error = await failure(checkRoute(handler, route))
+    expect(error.pass).toBe('auth')
+    expect(error.message).toMatch(
+      /^POST \/x let in a request with its authorization header using "Basic" instead of "Bearer", which got 404 just as good credentials do\. If 404 is also how it turns bad credentials away, set auth\.rejectStatus\n/,
+    )
+    // Unless 404 is what it answers bad credentials with
+    await checkRoute(handler, { ...route, auth: { ...route.auth, rejectStatus: [401, 404] } })
+  })
+
   test('rejectStatus makes the statuses for broken credentials stricter', async () => {
     const app = new Hono()
       .use('/orders', bearerAuth({ token: 'good-token' }))

@@ -233,6 +233,14 @@ This one forgot its auth middleware. A changed character getting in usually mean
 
 Any 4xx counts as turned away, since auth middleware differs: Hono's `bearerAuth` answers a malformed header with a 400 and a bad token with a 401. To insist on particular statuses, set `auth.rejectStatus`, like `[401]`.
 
+A 4xx other than 401 or 403 might come from your handler rather than your auth, after it let the request in: a 404 for an order that doesn't exist, say. So when broken credentials get one, zodzilla sends the same body again with the good credentials. If that gets the same status, the broken credentials made no difference, and the check fails:
+
+```
+CheckFailure: POST /orders/find let in a request with its authorization header using "Basic" instead of "Bearer", which got 404 just as good credentials do. ...
+```
+
+This one read the token after the space and never looked at the scheme. If your endpoint deliberately answers bad credentials with the same status as a good request can get, a 404 so as not to give away what exists say, set `auth.rejectStatus` to include it.
+
 For tRPC, check over HTTP through the fetch adapter, with `createContext` reading the credentials from the request. A caller has no credentials to break.
 
 ### Signed requests
