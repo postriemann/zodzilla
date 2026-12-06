@@ -148,3 +148,22 @@ function maxGeneratedLength(minLength: number, maxLength: number | undefined): n
   const fromMin = baseSize === 'xsmall' ? Math.floor(1.1 * minLength) + 1 : (growth + 1) * minLength + fixed
   return Math.min(fromMin, max)
 }
+
+/**
+ * Arrays whose items are made all together by `items`, like a chain of calls where each depends on what came
+ * before, and shrink as ArrayOf's do: taking items out, then simplifying them, each with `element`, which must
+ * be able to shrink any item `items` makes
+ */
+export class MadeArray<T> extends ArrayOf<T> {
+  constructor(
+    element: fc.Arbitrary<T>,
+    minLength: number,
+    private readonly items: (mrng: fc.Random, biasFactor: number | undefined) => fc.Value<T>[],
+  ) {
+    super(element, minLength, undefined)
+  }
+
+  override generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<T[]> {
+    return made(new Shrinking(this.items(mrng, biasFactor)))
+  }
+}

@@ -679,7 +679,7 @@ Bad input goes to one actor, the first that's `'allowed'`, since turning bad inp
 
 Made-up ids never match anything, so most calls about one thing, like getting, updating or deleting an order, stop at "not found", and the code after the lookup never runs. So after checking each endpoint on its own, a suite makes random runs of calls in which the ids earlier calls gave go into later ones: create an order, then get it, rename it, and add a note to it.
 
-zodzilla works out which ids go where from names. A call that succeeds gives the `id` in what it returns, or in each item of a list it returns, as the kind of thing its name is about: `orders.create` and `POST /orders` give an `order`. A field called `id` takes the kind its own endpoint is about, and one called `orderId` or `order_id`, or a list called `orderIds`, takes an `order`. Most runs are built as chains, so a call comes after calls that make what it takes: `notes.get` after `notes.add`, after `orders.create`. Four times in five, a field that takes an id gets one from earlier in the run, and the fifth keeps its made-up value.
+zodzilla works out which ids go where from names. A call that succeeds gives the `id` in what it returns, or in each item of a list it returns, as the kind of thing its name is about: `orders.create` and `POST /orders` give an `order`. A field called `id` takes the kind its own endpoint is about, and one called `orderId` or `order_id`, or a list called `orderIds`, takes an `order`. Each endpoint that takes ids gets runs of its own, as each gets single calls of its own, and each run ends in a chain that makes what it takes: `notes.get` after `notes.add`, after `orders.create`. Before that, a run makes a few other calls or chains, so state builds up. Four times in five, a field that takes an id gets one from earlier in the run, and the fifth keeps its made-up value.
 
 Where names don't say, tell it on the endpoint:
 
@@ -691,11 +691,11 @@ Where names don't say, tell it on the endpoint:
 Runs check each call as a single call would be checked, and a failure shows the whole run, simplified down to the calls it needs:
 
 ```
-orders.update crashed on valid input, at step 2 of 2
+orders.update crashed on valid input, at step 2
 
   1. orders.create  {"customer":"a","total":0}   gave "0b0e2c3a-…"
   2. orders.update  {"id":"0b0e2c3a-…","customer":"  "}
-  rerun just this  ZODZILLA_REPLAY='sequences=sequence:…'
+  rerun just this  ZODZILLA_REPLAY='orders.update=sequence:…'
 ```
 
 That's the third bug in the [tenants example](examples/tenants), which no single call reaches. With `isolation`, the victim first makes a couple of each thing it can, and the attacker's runs get those ids too, by kind, along with `foreignIds`, in a pass of their own between snapshots of the victim's data.

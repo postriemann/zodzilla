@@ -12,6 +12,7 @@ import {
   type ErrorIdentity,
   type Group,
   type Note,
+  type Pass,
   type Ran,
   type Settings,
   CheckFailure,
@@ -22,7 +23,7 @@ import {
   runPass,
   Verdict,
 } from './runner.js'
-import { ArrayOf } from './arrays.js'
+import { ArrayOf, MadeArray } from './arrays.js'
 import { valid } from './valid.js'
 
 /** How a call went, in terms every endpoint shares */
@@ -286,10 +287,9 @@ async function suiteWith(
   // The suite's own setup, like seeding, isn't what the guard is for
   const outside = <T>(fn: () => T | Promise<T>) => (guard ? guard.outside(fn) : Promise.resolve(fn()))
   const isolation = options.isolation && (await isolate(options.isolation, actors, redactor, outside))
-  // A replay that names some of the endpoints, or the sequences, runs just those
+  // A replay that names some of the endpoints runs just those, single calls and runs of calls alike
   const named = endpoints.filter((endpoint) => fromEnvironment(endpoint.name, {}).replay)
-  const sequencesNamed = fromEnvironment(SEQUENCES, {}).replay !== undefined
-  const selected = named.length || sequencesNamed ? named : endpoints
+  const selected = named.length ? named : endpoints
   const flows = new Map(endpoints.map((endpoint) => [endpoint, flowOf(endpoint)]))
   // Worth running when something makes a kind of id without needing one, like orders.create or a list, and
   // something else takes that kind
@@ -300,8 +300,9 @@ async function suiteWith(
         [...flows].some(([taker, takes]) => taker !== maker && Object.values(takes.consumes).includes(kind)),
     ),
   )
-  const withSequences = options.sequences !== false && linked && (sequencesNamed || !named.length)
-  const shares = selected.length + (withSequences ? 1 : 0)
+  const withSequences = options.sequences !== false && linked
+  // Runs of calls get as much time as the endpoints do on their own
+  const shares = selected.length * (withSequences ? 2 : 1)
   const share = (done: number) =>
     options.budgetMs === undefined
       ? undefined
@@ -319,8 +320,15 @@ async function suiteWith(
   let sequences: SequencesReport | undefined
   let sequenceReach = new Map<string, Tally>()
   if (withSequences) {
-    const run = { actors, callSite, deadline: share(selected.length), isolation, guard }
-    const checked = await checkSequences(endpoints, flows, options, run)
+    const run = {
+      actors,
+      callSite,
+      deadline: options.budgetMs === undefined ? undefined : started + options.budgetMs,
+      isolation,
+      guard,
+    }
+    const only = named.length ? new Set(named.map((endpoint) => endpoint.name)) : undefined
+    const checked = await checkSequences(endpoints, flows, options, run, only)
     sequences = checked.report
     if (checked.groups.length) found.push({ endpoint: { name: SEQUENCES }, groups: checked.groups })
     sequenceReach = checked.reach
@@ -369,7 +377,7 @@ async function suiteWith(
   return report
 }
 
-/** What reports and replays call a suite's runs of calls */
+/** What reports call a suite's runs of calls */
 const SEQUENCES = 'sequences'
 
 /** Good calls, and how many stopped at "not found" */
@@ -1011,6 +1019,16 @@ function suiteFailure(
   return failure
 }
 
+/** Two lists taken in turns: a's first, then b's first, and so on, with what's left of the longer at the end */
+function alternate<T>(a: readonly T[], b: readonly T[]): T[] {
+  const out: T[] = []
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (i < a.length) out.push(a[i]!)
+    if (i < b.length) out.push(b[i]!)
+  }
+  return out
+}
+
 /** A step in a run of calls: which endpoint, its input, and how to choose the ids it takes */
 interface Step {
   step: number
@@ -1029,40 +1047,27 @@ interface FlowRun {
 const stepsOf = (run: FlowRun, maxSteps: number) => run.groups.flat().slice(0, maxSteps)
 
 /**
- * Random runs of calls, as each actor, with the ids earlier calls gave fed into later ones, so calls get past
- * "not found". Every call gets the checks a good input does. With isolation, the victim first makes things of
- * its own, whose ids join the attacker's, and the attacker's runs get a pass of their own between snapshots of
- * the victim's data, as its single calls do
+ * Runs of calls for each endpoint that takes ids: as each endpoint gets single calls of its own, each gets runs
+ * of its own, each ending in a chain that makes what it takes, so its calls get past "not found". Every call gets
+ * the checks a good input does. With isolation, the victim first makes things of its own, whose ids join the
+ * attacker's, and the attacker's runs get a pass of their own between snapshots of the victim's data, as its
+ * single calls do
  */
 async function checkSequences(
   endpoints: readonly Endpoint[],
   flows: Map<Endpoint, Flow>,
   options: SuiteOptions,
   { actors, callSite, deadline, isolation, guard }: Run,
-): Promise<{ report: SequencesReport; groups: readonly Group[]; reach: Map<string, Tally> }> {
+  only: ReadonlySet<string> | undefined,
+): Promise<{ report: SequencesReport; groups: Group[]; reach: Map<string, Tally> }> {
   const planned = options.numRuns ?? fc.readConfigureGlobal().numRuns ?? 100
   const maxSteps = (typeof options.sequences === 'object' && options.sequences.maxSteps) || 10
-  const environment = fromEnvironment(SEQUENCES, options)
-  const settings: Settings = {
-    subject: SEQUENCES,
-    callSite,
-    ...environment,
-    seed: environment.seed ?? Date.now() ^ (Math.random() * 0x100000000),
-    maxShrinks: options.maxShrinks,
-    maxFailures: options.collect === false ? 1 : 10,
-    rerun: (token) => `ZODZILLA_REPLAY='${SEQUENCES}=${token}'`,
-  }
-  const found = new Failures(settings)
-  const report: SequencesReport = { runs: { ran: 0, planned } }
+  const report: SequencesReport = { runs: { ran: 0, planned: 0 } }
   const reach = new Map<string, Tally>()
+  const groups: Group[] = []
 
   // Endpoints zodzilla can make input for, each with its flow and checks
-  const steps: {
-    endpoint: Endpoint
-    flow: Flow
-    inputs: fc.Arbitrary<unknown>
-    checks: ReturnType<typeof checksFor>
-  }[] = []
+  const steps: SequenceStep[] = []
   for (const endpoint of endpoints) {
     try {
       const merged = { ...options, ...endpoint.options }
@@ -1077,10 +1082,6 @@ async function checkSequences(
       if (!(error instanceof ZodzillaError)) throw error
     }
   }
-  if (!steps.length) {
-    report.skipped = "zodzilla can't make input for any endpoint"
-    return { report, groups: [], reach }
-  }
   const single = steps.map((s, i) =>
     fc.record({
       step: fc.constant(i),
@@ -1091,37 +1092,74 @@ async function checkSequences(
   // Endpoints that make a kind of id without taking one, like orders.create
   const makers = (kind: string) =>
     steps.flatMap((s, i) => (kind in s.flow.produces && !Object.values(s.flow.consumes).includes(kind) ? [i] : []))
-  /** A step, after steps that make each kind of id it takes, and the ids those take in turn */
-  const chain = (index: number, made: ReadonlySet<string> = new Set()): fc.Arbitrary<Step[]> => {
-    const before = [...new Set(Object.values(steps[index]!.flow.consumes))]
+  // Shrinks a step with the arbitrary that made it, whichever endpoint it's for
+  const anyStep = new ByStep(single)
+  /** A step, after steps that make each kind of id it takes, and the ids those take in turn, makers picked at random */
+  const chainOf = (
+    index: number,
+    made: ReadonlySet<string>,
+    mrng: fc.Random,
+    bias: number | undefined,
+  ): fc.Value<Step>[] => [
+    ...[...new Set(Object.values(steps[index]!.flow.consumes))]
       .filter((kind) => !made.has(kind) && makers(kind).length)
-      .map((kind) => fc.oneof(...makers(kind).map((maker) => chain(maker, new Set([...made, kind])))))
-    return fc
-      .tuple(
-        ...before,
-        single[index]!.map((s) => [s]),
-      )
-      .map((parts) => parts.flat())
-  }
-  const takers = steps.flatMap((s, i) => (Object.keys(s.flow.consumes).length ? [i] : []))
-  // Random steps get past "not found" only when something happens to make an id first, so most groups are
-  // chains that make what their last step takes
+      .flatMap((kind) => {
+        const choices = makers(kind)
+        return chainOf(choices[mrng.nextInt(0, choices.length - 1)]!, new Set([...made, kind]), mrng, bias)
+      }),
+    single[index]!.generate(mrng, bias),
+  ]
+  // A chain shrinks like any list of steps, so one that a failure doesn't need all of can lose steps
+  const chain = (index: number): fc.Arbitrary<Step[]> =>
+    new MadeArray(anyStep, 1, (mrng, bias) => chainOf(index, new Set(), mrng, bias))
+  const takers = steps.flatMap((s, i) =>
+    Object.values(s.flow.consumes).some((kind) => makers(kind).length) && (!only || only.has(s.endpoint.name))
+      ? [i]
+      : [],
+  )
+  // Before each run's last chain, a few groups of other calls: single steps, or chains of their own
   const group = fc.oneof(
     { weight: 1, arbitrary: fc.oneof(...single).map((s) => [s]) },
-    ...(takers.length ? [{ weight: 3, arbitrary: fc.oneof(...takers.map((i) => chain(i))) }] : []),
+    { weight: 3, arbitrary: fc.oneof(...takers.map((i) => chain(i))) },
   )
-  const runs: fc.Arbitrary<FlowRun> = fc.record({
-    actor: fc.nat(),
-    groups: new ArrayOf(group, 1, Math.max(1, Math.ceil(maxSteps / 2))),
+  const maxGroups = Math.max(1, Math.ceil(maxSteps / 2))
+
+  const attacker = isolation?.attackerRef
+  // Runs go to the actors other than the attacker, three times in four to ones allowed to make things, since
+  // runs by an actor who can't make anything don't get past "not found"
+  const makes = (actor: ActorRef) =>
+    steps.some(
+      ({ endpoint, flow }) =>
+        Object.keys(flow.produces).length && (options.access?.(endpoint, actor.name) ?? 'any') !== 'denied',
+    )
+  const players = actors
+    .filter((actor) => actor !== attacker)
+    .flatMap((actor) => (makes(actor) ? [actor, actor, actor] : [actor]))
+  const present = (who: ActorRef[]) => (run: FlowRun) => ({
+    input: {
+      actor: who[run.actor % who.length]!.name,
+      steps: stepsOf(run, maxSteps).map((s) => ({ endpoint: steps[s.step]!.endpoint.name, input: s.input })),
+    },
+    rows: [] as Note[],
   })
 
-  /** Makes a run's calls as `actor`, starting from `pools`, and says what each did, for reports */
-  const play = async (run: FlowRun, actor: ActorRef, pools: Map<string, unknown[]>): Promise<Note[]> => {
+  /** Makes a run's calls as `actor`, and says what each did, for reports */
+  const play: Play = async (run, actor, pass, found, theirs = new Map()) => {
     const transcript: Note[] = []
     const order = stepsOf(run, maxSteps)
+    // Ids this run made, by kind, taken in turns with any of the victim's, so an attacker's runs reach its own
+    // records about as often as they try the victim's
+    const pools = new Map<string, unknown[]>()
+    const pooled = () =>
+      new Map(
+        [...new Set([...pools.keys(), ...theirs.keys()])].map((kind) => [
+          kind,
+          alternate(pools.get(kind) ?? [], theirs.get(kind) ?? []),
+        ]),
+      )
     for (const [k, { step: index, input: made, picks }] of order.entries()) {
       const { endpoint, flow, checks } = steps[index]!
-      let input = placeIds(endpoint.input, made, flow.consumes, pools, picks)
+      let input = placeIds(endpoint.input, made, flow.consumes, pooled(), picks)
       if (input !== made && endpoint.received) {
         try {
           if (!accepts(endpoint.input, endpoint.received(input))) input = made
@@ -1131,7 +1169,7 @@ async function checkSequences(
       }
       const called = await callAs(endpoint, input, actor, guard)
       // The attacker means to miss, with the victim's ids, so only the other actors' calls say how far runs reach
-      if (actor !== isolation?.attackerRef) {
+      if (actor !== attacker) {
         const tally = reach.get(endpoint.name) ?? { calls: 0, notFound: 0 }
         tally.calls++
         if (called.classification.kind === 'not-found') tally.notFound++
@@ -1142,26 +1180,23 @@ async function checkSequences(
         checks.judge(called, actor, input)
       } catch (error) {
         if (!(error instanceof Verdict)) throw error
-        throw new Verdict(`${error.message}, at step ${k + 1} of ${order.length}`, {
+        // Steps after this one never ran, so the step number is all there is to say
+        const verdict = new Verdict(`${error.message}, at step ${k + 1}`, {
           thrown: error.thrown,
-          ...(error.thrownBy === undefined ? {} : { thrownBy: error.thrownBy }),
+          thrownBy: error.thrownBy ?? `Thrown by ${endpoint.name}`,
           notes: [...transcript, [label, fc.stringify(input)], ...error.notes],
           kind: error.kind,
           ...(error.actor === undefined ? {} : { actor: error.actor }),
           where: endpoint.name,
         })
+        // A failure already reported doesn't end the run, so what comes after it still gets checked
+        if (!found.counts(pass, verdict)) throw verdict
+        transcript.push([label, fc.stringify(input)])
+        continue
       }
       const gave: string[] = []
       if (called.classification.kind === 'success') {
-        const value = outputOf(called)
-        for (const [kind, ids] of Object.entries(flow.produces)) {
-          let given: unknown[] = []
-          try {
-            given = [...ids(value)].filter((id) => id !== undefined && id !== null)
-          } catch {
-            // An extractor that doesn't fit this output gives nothing
-          }
-          if (!given.length) continue
+        for (const [kind, given] of produced(flow, outputOf(called))) {
           pools.set(kind, [...(pools.get(kind) ?? []), ...given])
           gave.push(...given.map((id) => fc.stringify(id)))
         }
@@ -1171,49 +1206,115 @@ async function checkSequences(
     return transcript
   }
 
-  const attacker = isolation?.attackerRef
-  const players = actors.filter((actor) => actor !== attacker)
-  const present = (who: ActorRef[]) => (run: FlowRun) => ({
-    input: {
-      actor: who[run.actor % who.length]!.name,
-      steps: stepsOf(run, maxSteps).map((s) => ({ endpoint: steps[s.step]!.endpoint.name, input: s.input })),
-    },
-    rows: [] as Note[],
-  })
-  const passDeadline = (passesLeft: number) =>
-    deadline === undefined ? undefined : Date.now() + (deadline - Date.now()) / passesLeft
-
-  try {
-    if (players.length) {
-      const ran = await runPass(
-        'sequence',
-        runs,
-        [],
-        async (run) => void (await play(run, players[run.actor % players.length]!, new Map())),
-        present(players),
-        { ...settings, deadline: passDeadline(attacker ? 2 : 1) },
-        found,
-      )
-      report.runs.ran = ran.runs
-      if (ran.interrupted) report.partial = `ran ${ran.runs} of ${planned} runs before running out of time`
+  let short = false
+  for (const [n, index] of takers.entries()) {
+    const { name } = steps[index]!.endpoint
+    const environment = fromEnvironment(name, options)
+    const settings: Settings = {
+      subject: name,
+      callSite,
+      ...environment,
+      seed: environment.seed ?? Date.now() ^ (Math.random() * 0x100000000),
+      maxShrinks: options.maxShrinks,
+      maxFailures: options.collect === false ? 1 : 10,
+      rerun: (token) => `ZODZILLA_REPLAY='${name}=${token}'`,
     }
-    if (isolation && attacker) {
-      const ran = await attackInSequence(isolation, steps, runs, play, present([attacker]), {
-        settings: { ...settings, deadline: passDeadline(1) },
-        found,
-        deadline,
-        seed: settings.seed!,
-        maxSteps,
-      })
-      report.attacker = { ran: ran.runs, planned }
-      if (ran.interrupted)
-        report.partial = `ran ${report.runs.ran} runs, and ${ran.runs} as the attacker, of ${planned} each, before running out of time`
+    const found = new Failures(settings)
+    // This endpoint's share of the time, split between the actors' runs and the attacker's
+    const ends = deadline === undefined ? undefined : Date.now() + (deadline - Date.now()) / (takers.length - n)
+    const passDeadline = (passesLeft: number) =>
+      ends === undefined ? undefined : Date.now() + (ends - Date.now()) / passesLeft
+    // A few groups of calls, then a chain that ends in this endpoint
+    const runs: fc.Arbitrary<FlowRun> = fc.record({
+      actor: fc.nat(),
+      groups: fc.tuple(new ArrayOf(group, 0, maxGroups - 1), chain(index)).map(([before, last]) => [...before, last]),
+    })
+    try {
+      if (players.length) {
+        const ran = await runPass(
+          'sequence',
+          runs,
+          [],
+          async (run) => void (await play(run, players[run.actor % players.length]!, 'sequence', found)),
+          present(players),
+          { ...settings, deadline: passDeadline(attacker ? 2 : 1) },
+          found,
+        )
+        report.runs = { ran: report.runs.ran + ran.runs, planned: report.runs.planned + planned }
+        short ||= ran.interrupted
+      }
+      if (isolation && attacker) {
+        const ran = await attackInSequence(isolation, steps, runs, play, present([attacker]), {
+          settings: { ...settings, deadline: passDeadline(1) },
+          found,
+          deadline: ends,
+          seed: settings.seed!,
+          maxSteps,
+        })
+        report.attacker = {
+          ran: (report.attacker?.ran ?? 0) + ran.runs,
+          planned: (report.attacker?.planned ?? 0) + planned,
+        }
+        short ||= ran.interrupted
+      }
+    } catch (error) {
+      if (!(error instanceof ZodzillaError)) throw error
+      report.skipped = [report.skipped, `${name}: ${error.message}`].filter(Boolean).join('; ')
     }
-  } catch (error) {
-    if (!(error instanceof ZodzillaError)) throw error
-    report.skipped = error.message
+    groups.push(...found.all)
   }
-  return { report, groups: found.all, reach }
+  if (short) report.partial = `ran ${report.runs.ran} of ${report.runs.planned} runs before running out of time`
+  return { report, groups, reach }
+}
+
+/** Steps for any endpoint: made by one endpoint's arbitrary, and shrunk by the one for the endpoint a step is for */
+class ByStep extends fc.Arbitrary<Step> {
+  constructor(private readonly single: fc.Arbitrary<Step>[]) {
+    super()
+  }
+
+  generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<Step> {
+    return this.single[mrng.nextInt(0, this.single.length - 1)]!.generate(mrng, biasFactor)
+  }
+
+  canShrinkWithoutContext(value: unknown): value is Step {
+    const step = (value as Partial<Step> | undefined)?.step
+    return typeof step === 'number' && this.single[step]?.canShrinkWithoutContext(value) === true
+  }
+
+  shrink(value: Step, context: unknown): fc.Stream<fc.Value<Step>> {
+    return this.single[value.step]!.shrink(value, context)
+  }
+}
+
+/** An endpoint as a step in runs of calls: how to make its input, what ids it makes and takes, and its checks */
+interface SequenceStep {
+  endpoint: Endpoint
+  flow: Flow
+  inputs: fc.Arbitrary<unknown>
+  checks: ReturnType<typeof checksFor>
+}
+
+/** Makes a run's calls as an actor, in a pass, with any of the victim's ids to take in turns with its own */
+type Play = (
+  run: FlowRun,
+  actor: ActorRef,
+  pass: Pass,
+  found: Failures,
+  theirs?: ReadonlyMap<string, readonly unknown[]>,
+) => Promise<Note[]>
+
+/** The ids a successful call made, by kind, from what it returned */
+function produced(flow: Flow, output: unknown): [string, unknown[]][] {
+  return Object.entries(flow.produces).flatMap(([kind, ids]): [string, unknown[]][] => {
+    try {
+      const given = [...ids(output)].filter((id) => id !== undefined && id !== null)
+      return given.length ? [[kind, given]] : []
+    } catch {
+      // An extractor that doesn't fit this output gives nothing
+      return []
+    }
+  })
 }
 
 /**
@@ -1223,9 +1324,9 @@ async function checkSequences(
  */
 async function attackInSequence(
   isolation: Isolated,
-  steps: { endpoint: Endpoint; flow: Flow; inputs: fc.Arbitrary<unknown> }[],
+  steps: SequenceStep[],
   runs: fc.Arbitrary<FlowRun>,
-  play: (run: FlowRun, actor: ActorRef, pools: Map<string, unknown[]>) => Promise<Note[]>,
+  play: Play,
   present: (run: FlowRun) => { input: unknown; rows: Note[] },
   {
     settings,
@@ -1251,49 +1352,36 @@ async function attackInSequence(
           if (error instanceof ZodzillaError) continue
           throw error
         }
-        const called = await callAs(
-          endpoint,
-          placeIds(endpoint.input, made, flow.consumes, pools, [0, 0, 0, 0]),
-          victimRef,
-        )
+        const input = placeIds(endpoint.input, made, flow.consumes, pools, [0, 0, 0, 0])
+        const called = await callAs(endpoint, input, victimRef)
         if (called.classification.kind !== 'success') continue
-        const output = outputOf(called)
-        for (const [kind, ids] of Object.entries(flow.produces)) {
-          try {
-            pools.set(kind, [
-              ...(pools.get(kind) ?? []),
-              ...[...ids(output)].filter((id) => id !== undefined && id !== null),
-            ])
-          } catch {
-            // An extractor that doesn't fit this output gives nothing
-          }
-        }
+        for (const [kind, given] of produced(flow, outputOf(called)))
+          pools.set(kind, [...(pools.get(kind) ?? []), ...given])
       }
     }
     // foreignIds have no kind, so they go with every kind
     for (const kind of kinds) pools.set(kind, [...(pools.get(kind) ?? []), ...isolation.victimNow.ids])
     return pools
   }
-  const copy = (pools: Map<string, unknown[]>) => new Map([...pools].map(([kind, ids]) => [kind, [...ids]]))
 
   await isolation.reseed()
   const theirs = await victimMakes()
   const before = await isolation.snapshot()
   const ran = await runPass(
-    'attacker',
+    'attacker-sequence',
     runs,
     [],
-    async (run) => void (await play(run, attacker, copy(theirs))),
+    async (run) => void (await play(run, attacker, 'attacker-sequence', found, theirs)),
     present,
     settings,
     found,
   )
   const changed = changes(before, await isolation.snapshot())
-  if (!changed.length && settings.replay?.pass !== 'isolation') return ran
+  if (!changed.length && settings.replay?.pass !== 'isolation-sequence') return ran
 
   let previous: unknown
   await runPass(
-    'isolation',
+    'isolation-sequence',
     runs,
     [],
     async (run) => {
@@ -1303,7 +1391,7 @@ async function attackInSequence(
         pools = await victimMakes()
       }
       const start = isolation.seed || previous === undefined ? await isolation.snapshot() : previous
-      const transcript = await play(run, attacker, copy(pools))
+      const transcript = await play(run, attacker, 'isolation-sequence', found, pools)
       const end = (previous = await isolation.snapshot())
       const lines = changes(start, end)
       if (lines.length) {

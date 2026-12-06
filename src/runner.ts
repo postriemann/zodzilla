@@ -1,7 +1,15 @@
 import fc from 'fast-check'
 import { ZodzillaError } from './internal.js'
 
-export type Pass = 'valid' | 'invalid' | 'auth' | 'sequence' | 'attacker' | 'isolation'
+export type Pass =
+  | 'valid'
+  | 'invalid'
+  | 'auth'
+  | 'sequence'
+  | 'attacker'
+  | 'isolation'
+  | 'attacker-sequence'
+  | 'isolation-sequence'
 
 /** Thrown when a check finds an input the code mishandles. The message is the report; the fields are for tooling */
 export class CheckFailure extends Error {
@@ -194,6 +202,17 @@ export class Failures {
 
   add(group: Group) {
     this.groups.push(group)
+  }
+
+  /**
+   * When collecting, whether `verdict` fails the way something found in `pass` already did, counting it if so.
+   * A run of calls can then carry on past a failure that's already been reported
+   */
+  counts(pass: Pass, verdict: Verdict): boolean {
+    if (!this.collecting) return false
+    const count = this.known(pass).get(signatureOf(pass, verdict))
+    count?.()
+    return count !== undefined
   }
 
   /** Throws a CheckFailure for whatever has been found: the failure itself, or a report with a section for each */
@@ -478,6 +497,17 @@ function replayNamed(subject: string, value: string | undefined): string | undef
   return token
 }
 
+const PASSES: readonly Pass[] = [
+  'valid',
+  'invalid',
+  'auth',
+  'sequence',
+  'attacker',
+  'isolation',
+  'attacker-sequence',
+  'isolation-sequence',
+]
+
 export interface Replay {
   pass: Pass
   seed: number
@@ -488,13 +518,7 @@ export function parseReplay(token: string | undefined): Replay | undefined {
   if (token === undefined) return undefined
   const [pass, seed, ...path] = token.split(':')
   const steps = path.every((step) => /^\d+(\*\d+)?$/.test(step))
-  if (
-    !['valid', 'invalid', 'auth', 'sequence', 'attacker', 'isolation'].includes(pass!) ||
-    !seed ||
-    !/^-?\d+$/.test(seed) ||
-    !path.length ||
-    !steps
-  ) {
+  if (!PASSES.includes(pass as Pass) || !seed || !/^-?\d+$/.test(seed) || !path.length || !steps) {
     throw new ZodzillaError(`replay should be copied from a failure report, like 'valid:1234:0:0'; got '${token}'`)
   }
   return { pass: pass as Pass, seed: Number(seed), path: expandPath(path) }

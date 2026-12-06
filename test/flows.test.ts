@@ -38,11 +38,11 @@ describe('sequences in a suite', () => {
 
     const { endpoints, options } = orders(true)
     const error = await failure(zz.suite(endpoints, options))
-    expect(error.message).toMatch(/\norders\.update crashed on valid input, at step 2 of 2\n/)
+    expect(error.message).toMatch(/\norders\.update crashed on valid input, at step 2\n/)
     expect(error.message).toMatch(
       /\n {2}1\. orders\.create +\{"customer":".*","total":\d+\} +gave "[0-9a-f-]{36}"\n {2}2\. orders\.update +\{"id":"[0-9a-f-]{36}","customer":"[^"]*"\}\n/,
     )
-    expect(error.message).toMatch(/rerun just this +ZODZILLA_REPLAY='sequences=sequence:-?\d+:[\d:*]+'/)
+    expect(error.message).toMatch(/rerun just this +ZODZILLA_REPLAY='orders\.(get|update)=sequence:-?\d+:[\d:*]+'/)
   })
 
   test('report how many good calls got past "not found", from single calls and from sequences', async () => {
