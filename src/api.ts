@@ -48,6 +48,7 @@ export { OfflineError } from './offline.js'
 export { idsOf, type Links } from './links.js'
 export { type IdPoolOptions, isId } from './pool.js'
 export { type ChainReach, checkChains, type ChainsOptions, type ChainsReport } from './chains.js'
+export { type FlowSpec, flowFromSpec, type FlowSpecStep, flowSpecToCode } from './flow-spec.js'
 export {
   checkFlow,
   endpoint,
