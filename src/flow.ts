@@ -901,7 +901,7 @@ export type FlowEvent =
   | { type: 'done'; flow: string; passed: boolean; runs: number }
 
 /** Calls `listener` with each event, ignoring what it throws, so a broken view can't fail a check */
-function emitter(listener: ((event: FlowEvent) => void) | undefined): (event: FlowEvent) => void {
+export function emitter(listener: ((event: FlowEvent) => void) | undefined): (event: FlowEvent) => void {
   if (!listener) return () => {}
   let warned = false
   return (event) => {
@@ -1450,10 +1450,10 @@ function trace(
 const MAX_TRACE_TEXT = 160
 const MAX_MADE_UP = 6
 
-const short = (text: string) => (text.length > MAX_TRACE_TEXT ? `${text.slice(0, MAX_TRACE_TEXT)}…` : text)
+export const short = (text: string) => (text.length > MAX_TRACE_TEXT ? `${text.slice(0, MAX_TRACE_TEXT)}…` : text)
 
 /** What a step gave back, for a trace: what it returned, a response's body or status, or what it threw */
-function gotBack({ outcome, output }: { outcome?: Outcome | undefined; output?: unknown }): string {
+export function gotBack({ outcome, output }: { outcome?: Outcome | undefined; output?: unknown }): string {
   if (!outcome) return ''
   if (outcome.threw) {
     const { error } = outcome

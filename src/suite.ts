@@ -498,6 +498,11 @@ export interface Run {
   deadline: number | undefined
   isolation: Isolated | undefined
   guard: Offline | undefined
+  /** Told of each try at a run, and each call in one, for a live view */
+  observe?: {
+    onTry?: (shrinking: boolean) => void
+    onCall?: (endpoint: Endpoint, called: Called, input: unknown, ms: number) => void
+  }
 }
 
 /** Isolation settings checked, with the victim's ids and secrets as of the last seed */
@@ -1079,7 +1084,7 @@ export async function checkSequences(
   endpoints: readonly Endpoint[],
   flows: Map<Endpoint, Links>,
   options: SuiteOptions,
-  { actors, callSite, deadline, isolation, guard }: Run,
+  { actors, callSite, deadline, isolation, guard, observe }: Run,
   only: ReadonlySet<string> | undefined,
 ): Promise<{ report: SequencesReport; groups: Group[]; reach: Map<string, Tally> }> {
   const planned = options.numRuns ?? fc.readConfigureGlobal().numRuns ?? 100
@@ -1198,7 +1203,9 @@ export async function checkSequences(
           input = made
         }
       }
+      const started = performance.now()
       const called = await callAs(endpoint, input, actor, guard)
+      observe?.onCall?.(endpoint, called, input, performance.now() - started)
       // The attacker means to miss, with the victim's ids, so only the other actors' calls say how far runs reach
       if (actor !== attacker) {
         const tally = reach.get(endpoint.name) ?? { calls: 0, notFound: 0 }
@@ -1253,6 +1260,7 @@ export async function checkSequences(
       maxShrinks: options.maxShrinks,
       maxFailures: options.collect === false ? 1 : 10,
       rerun: (token) => `ZODZILLA_REPLAY='${name}=${token}'`,
+      onTry: observe?.onTry,
     }
     const found = new Failures(settings)
     // This endpoint's share of the time, split between the actors' runs and the attacker's

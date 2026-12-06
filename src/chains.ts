@@ -1,4 +1,5 @@
 import fc from 'fast-check'
+import { type FlowEvent, emitter, gotBack, short } from './flow.js'
 import { ZodzillaError } from './internal.js'
 import { Redactor } from './isolation.js'
 import { type Links, linksOf } from './links.js'
@@ -8,6 +9,7 @@ import type { IdPoolOptions } from './pool.js'
 import { frames, fromEnvironment } from './runner.js'
 import {
   type ActorRef,
+  type Called,
   type Count,
   type Endpoint,
   type SuiteOptions,
@@ -17,6 +19,7 @@ import {
   goodFor,
   linked,
   mergeGroups,
+  outputOf,
   ratio,
   suiteFailure,
 } from './suite.js'
@@ -42,6 +45,13 @@ export interface ChainsOptions extends Options {
   numRuns?: number
   seed?: number
   maxShrinks?: number
+  /**
+   * Told what happens as the check goes, as zodzilla/view shows it: the endpoints as a graph, linked by the ids
+   * one makes and another takes, each run, every call, and what failed
+   */
+  onEvent?: (event: FlowEvent) => void
+  /** What onEvent calls the check. Default 'chains' */
+  name?: string
 }
 
 /** What checkChains did, as it resolves to */
@@ -84,13 +94,46 @@ export async function checkChains(endpoints: readonly Endpoint[], options: Chain
         `don't say: ${endpoints.map((endpoint) => endpoint.name).join(', ')}`,
     )
   }
+  const name = options.name ?? 'chains'
+  const emit = emitter(options.onEvent)
+  const index = new Map(endpoints.map((endpoint, i) => [endpoint, i + 1]))
+  emit({
+    type: 'flow',
+    flow: name,
+    steps: endpoints.map((endpoint, i) => {
+      const takes = new Set(Object.values(links.get(endpoint)!.consumes))
+      // An edge from each endpoint that makes a kind of id this one takes, without taking it itself
+      const after = endpoints.flatMap((maker, j) => {
+        const { produces, consumes } = links.get(maker)!
+        const made = Object.keys(produces).filter((kind) => !Object.values(consumes).includes(kind))
+        return j !== i && made.some((kind) => takes.has(kind)) ? [j + 1] : []
+      })
+      const as = actors.length === 1 ? actors[0]!.name : 'each actor'
+      return { step: i + 1, endpoint: endpoint.name, as, expect: 'any', after }
+    }),
+  })
+  let tries = 0
+  const observe = {
+    onTry: (shrinking: boolean) => emit({ type: 'run', flow: name, run: ++tries, shrinking }),
+    onCall: (endpoint: Endpoint, called: Called, input: unknown, ms: number) =>
+      emit({
+        type: 'step',
+        flow: name,
+        run: tries,
+        step: index.get(endpoint)!,
+        kind: called.classification.kind,
+        ms,
+        sent: short(fc.stringify(input)),
+        got: gotBack({ outcome: called.outcome, output: outputOf(called) }),
+      }),
+  }
   const guard = options.offline === false ? undefined : await Offline.start(options.allowHosts)
   try {
     const started = Date.now()
     const deadline = options.budgetMs === undefined ? undefined : started + options.budgetMs
     const single = await singleCalls(endpoints, options, actors[0]!, guard)
     const suiteOptions: SuiteOptions = { ...options, sequences: { maxSteps: options.maxSteps ?? 10 } }
-    const run = { actors, callSite, deadline, isolation: undefined, guard }
+    const run = { actors, callSite, deadline, isolation: undefined, guard, observe }
     const checked = await checkSequences(endpoints, links, suiteOptions, run, undefined)
     const takes = takers(links)
     const total = (tallies: ReadonlyMap<string, Tally>) =>
@@ -115,6 +158,11 @@ export async function checkChains(endpoints: readonly Endpoint[], options: Chain
       checked.groups.length ? [{ endpoint: { name: 'chains' }, groups: checked.groups }] : [],
       new Redactor(),
     )
+    for (const group of merged) {
+      const step = endpoints.findIndex((endpoint) => group.endpoints.includes(endpoint.name)) + 1
+      emit({ type: 'failure', flow: name, step, headline: group.failure.message.split('\n')[0]! })
+    }
+    emit({ type: 'done', flow: name, passed: !merged.length, runs: checked.report.runs.ran })
     if (merged.length) throw suiteFailure(merged, endpoints.length, [], checked.report)
     return report
   } finally {

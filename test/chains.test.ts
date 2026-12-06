@@ -93,6 +93,36 @@ describe('zz.checkChains', () => {
     expect(report.pastNotFound.chains).toBeGreaterThan(0.5)
   })
 
+  test('tells onEvent about each endpoint, the ids that link them, and every call, for zodzilla/view', async () => {
+    const seen: zz.FlowEvent[] = []
+    await zz.checkChains(items(), { numRuns: 5, seed: 3, onEvent: (event) => void seen.push(event) })
+    const [shape] = seen
+    expect(shape).toMatchObject({ type: 'flow', flow: 'chains' })
+    const steps = (shape as Extract<zz.FlowEvent, { type: 'flow' }>).steps
+    expect(steps.map((s) => [s.endpoint, s.after])).toEqual([
+      ['items.create', []],
+      ['items.get', [1]],
+      ['items.update', [1]],
+      ['items.delete', [1]],
+    ])
+    const calls = seen.filter((event) => event.type === 'step')
+    expect(calls.length).toBeGreaterThan(20)
+    expect(calls.every((call) => call.flow === 'chains' && call.step >= 1 && call.step <= 4)).toBe(true)
+    expect(seen.some((event) => event.type === 'run')).toBe(true)
+    expect(seen.at(-1)).toMatchObject({ type: 'done', flow: 'chains', passed: true })
+  })
+
+  test('tells onEvent about what failed', async () => {
+    const seen: zz.FlowEvent[] = []
+    await zz.checkChains(items({ planted: true }), { onEvent: (event) => void seen.push(event) }).catch(() => {})
+    expect(seen.find((event) => event.type === 'failure')).toMatchObject({
+      flow: 'chains',
+      step: 3,
+      headline: expect.stringMatching(/^items\.update crashed on valid input/),
+    })
+    expect(seen.at(-1)).toMatchObject({ type: 'done', passed: false })
+  })
+
   test('says what it needs when no endpoint makes ids another takes', async () => {
     const lonely = zz.endpoint('health.check', z.object({}), () => 'ok')
     await expect(zz.checkChains([lonely])).rejects.toThrow(

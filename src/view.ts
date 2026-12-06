@@ -1,7 +1,10 @@
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { FlowEvent } from './flow.js'
+import { type ChainsOptions, checkChains } from './chains.js'
+import { type Flow, type FlowEvent, type FlowOptions, checkFlow, flow as defineFlow } from './flow.js'
 import { ZodzillaError } from './internal.js'
+import { CheckFailure } from './runner.js'
+import type { Endpoint } from './suite.js'
 
 export interface ViewOptions {
   /** Default: any free port */
@@ -13,41 +16,120 @@ export interface ViewOptions {
    * page keeps what it's shown, and the view doesn't hold the process open
    */
   keepOpen?: boolean
+  /** Checks the page lists, to pick from and run */
+  checks?: ViewChecks
 }
 
-/** A page that shows flows live as they're checked */
+/** What the page can run: flows, and endpoints to check one at a time or as chains */
+export interface ViewChecks {
+  flows?: readonly Flow[]
+  endpoints?: readonly Endpoint[]
+  /** Options for every check the page starts, like actors */
+  options?: Omit<FlowOptions & ChainsOptions, 'onEvent' | 'name'>
+}
+
+/** A page that shows checks live as they run, and with `checks`, starts them */
 export interface View {
   /** Where the page is */
   url: string
   /** Pass as a check's onEvent */
   onEvent: (event: FlowEvent) => void
   close: () => Promise<void>
+  /** Resolves once the view closes, from close() or the page's Finish button */
+  closed: Promise<void>
 }
+
+/** What the page is told about the checks it started, besides the checks' own events */
+type JobEvent =
+  | { type: 'job'; state: 'running'; check: string; index: number; total: number }
+  | { type: 'job'; state: 'idle'; error?: string }
 
 // Enough history for a page opened late to catch up on a long check, without keeping every call in memory
 const MAX_EVENTS = 20_000
+// Far more than any choice of checks needs
+const MAX_BODY = 1_000_000
 
 /**
- * Starts a page that shows flows as they're checked: each flow as a graph of its steps, with how each step's
- * calls were sorted and how long they took, the latest run, and what failed. It listens on loopback only, since
- * what it shows can include your app's data
+ * Starts a page that shows checks as they run: each flow as a graph of its steps, with how each step's calls were
+ * sorted and how long they took, the latest calls, and what failed. Given `checks`, the page lists them, to pick
+ * from and run. It listens on loopback only, since what it shows can include your app's data, and only runs
+ * checks for a request that carries the page's token
  */
-export async function view({ port = 0, host = '127.0.0.1', keepOpen = false }: ViewOptions = {}): Promise<View> {
+export async function view({
+  port = 0,
+  host = '127.0.0.1',
+  keepOpen = false,
+  checks,
+}: ViewOptions = {}): Promise<View> {
   if (!['127.0.0.1', '::1', 'localhost'].includes(host)) {
     throw new ZodzillaError(
       `zodzilla/view only listens on loopback, like 127.0.0.1, since what it shows can include your app's data, not on ${host}`,
     )
   }
-  const history: FlowEvent[] = []
+  const flows = byName(checks?.flows ?? [], 'flows')
+  const endpoints = byName(checks?.endpoints ?? [], 'endpoints')
+  const token = crypto.randomUUID()
+  const history: (FlowEvent | JobEvent)[] = []
   const clients = new Set<ServerResponse>()
+  let running = false
+  let stopping = false
+
+  const publish = (event: FlowEvent | JobEvent) => {
+    history.push(event)
+    // Past the cap, the oldest calls go, but never a flow's shape, which the page needs to draw it
+    if (history.length > MAX_EVENTS) {
+      const drop = history.findIndex((old) => old.type !== 'flow')
+      if (drop !== -1) history.splice(drop, 1)
+    }
+    const text = frame(event)
+    for (const client of clients) client.write(text)
+  }
+
+  /** Runs the checks picked in the page, one after another, telling the page how far it's got */
+  const start = async (picked: Picked) => {
+    const options = { ...checks?.options, ...(picked.numRuns === undefined ? {} : { numRuns: picked.numRuns }) }
+    const queue: [string, () => Promise<unknown>][] = picked.flows.map((name) => [
+      name,
+      () => checkFlow(flows.get(name)!, { ...options, onEvent: publish }),
+    ])
+    const chosen = picked.endpoints.map((name) => endpoints.get(name)!)
+    if (chosen.length && picked.mode === 'chains') {
+      const name = `chains of ${chosen.length} endpoint${chosen.length === 1 ? '' : 's'}`
+      queue.push([name, () => checkChains(chosen, { ...options, onEvent: publish, name })])
+    } else {
+      for (const endpoint of chosen) {
+        const single = defineFlow(endpoint.name, ({ step }) => void step(endpoint))
+        queue.push([endpoint.name, () => checkFlow(single, { ...options, invalidAt: 'last', onEvent: publish })])
+      }
+    }
+    running = true
+    stopping = false
+    let error: string | undefined
+    for (const [index, [check, run]] of queue.entries()) {
+      if (stopping) break
+      publish({ type: 'job', state: 'running', check, index: index + 1, total: queue.length })
+      try {
+        await run()
+      } catch (thrown) {
+        // A failure is what the page shows; anything else stopped the check from running at all
+        if (!(thrown instanceof CheckFailure))
+          error = `${check}: ${thrown instanceof Error ? thrown.message : String(thrown)}`
+      }
+    }
+    running = false
+    publish({ type: 'job', state: 'idle', ...(error === undefined ? {} : { error }) })
+  }
+
+  let resolveClosed!: () => void
+  const closed = new Promise<void>((resolve) => (resolveClosed = resolve))
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://localhost').pathname
-    if (path === '/') {
+    if (request.method === 'GET' && path === '/') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      response.end(PAGE)
+      response.end(PAGE.replace('<body>', `<body data-token="${token}">`))
       return
     }
-    if (path === '/events') {
+    if (request.method === 'GET' && path === '/events') {
       response.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-store',
@@ -60,6 +142,44 @@ export async function view({ port = 0, host = '127.0.0.1', keepOpen = false }: V
       request.on('close', () => clients.delete(response))
       return
     }
+    if (request.method === 'GET' && path === '/catalog') {
+      json(response, 200, {
+        flows: [...flows.values()].map((flow) => ({
+          name: flow.name,
+          steps: flow.steps.map((step, i) => ({ step: i + 1, endpoint: step.endpoint.name })),
+        })),
+        endpoints: [...endpoints.keys()].map((name) => ({ name })),
+        running,
+      })
+      return
+    }
+    if (request.method === 'POST' && ['/run', '/stop', '/finish'].includes(path)) {
+      // Only the page itself may start checks: other sites can't send its token, or a custom header without asking
+      const origin = request.headers.origin
+      const own = origin === undefined || new URL(origin).host === request.headers.host
+      if (!own || request.headers['x-zodzilla-token'] !== token)
+        return json(response, 403, { error: "Only this view's own page can do that" })
+      if (path === '/stop') {
+        stopping = true
+        return json(response, 200, { stopping: running })
+      }
+      if (path === '/finish') {
+        json(response, 200, { finished: true })
+        void close()
+        return
+      }
+      void readJson(request).then(
+        (body) => {
+          const picked = pick(body, flows, endpoints)
+          if (typeof picked === 'string') return json(response, 400, { error: picked })
+          if (running) return json(response, 409, { error: 'Checks are already running. Stop them first' })
+          json(response, 202, { started: true })
+          void start(picked)
+        },
+        (error: unknown) => json(response, 400, { error: String(error instanceof Error ? error.message : error) }),
+      )
+      return
+    }
     response.writeHead(404).end()
   })
   await new Promise<void>((resolve, reject) => {
@@ -68,25 +188,84 @@ export async function view({ port = 0, host = '127.0.0.1', keepOpen = false }: V
   })
   if (!keepOpen) server.unref()
   const { port: bound } = server.address() as AddressInfo
-  const onEvent = (event: FlowEvent) => {
-    history.push(event)
-    // Past the cap, the oldest calls go, but never a flow's shape, which the page needs to draw it
-    if (history.length > MAX_EVENTS) {
-      const drop = history.findIndex((old) => old.type !== 'flow')
-      if (drop !== -1) history.splice(drop, 1)
-    }
-    const text = frame(event)
-    for (const client of clients) client.write(text)
-  }
   const close = async () => {
     for (const client of clients) client.end()
     clients.clear()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+    resolveClosed()
   }
-  return { url: `http://${host.includes(':') ? `[${host}]` : host}:${bound}/`, onEvent, close }
+  return { url: `http://${host.includes(':') ? `[${host}]` : host}:${bound}/`, onEvent: publish, close, closed }
 }
 
-const frame = (event: FlowEvent) => `data: ${JSON.stringify(event)}\n\n`
+/** What the page asked to run */
+interface Picked {
+  flows: string[]
+  endpoints: string[]
+  mode: 'single' | 'chains'
+  numRuns: number | undefined
+}
+
+/** The checks a request picked, or what's wrong with it */
+function pick(
+  body: unknown,
+  flows: ReadonlyMap<string, Flow>,
+  endpoints: ReadonlyMap<string, Endpoint>,
+): Picked | string {
+  const { flows: f = [], endpoints: e = [], mode = 'single', numRuns } = (body ?? {}) as Record<string, unknown>
+  const names = (value: unknown) => Array.isArray(value) && value.every((name) => typeof name === 'string')
+  if (!names(f) || !names(e)) return 'flows and endpoints should be lists of names'
+  const missingFlow = (f as string[]).find((name) => !flows.has(name))
+  if (missingFlow !== undefined) return `No flow called ${JSON.stringify(missingFlow)}`
+  const missingEndpoint = (e as string[]).find((name) => !endpoints.has(name))
+  if (missingEndpoint !== undefined) return `No endpoint called ${JSON.stringify(missingEndpoint)}`
+  if (!(f as string[]).length && !(e as string[]).length) return 'Pick at least one flow or endpoint'
+  if (mode !== 'single' && mode !== 'chains') return "mode should be 'single' or 'chains'"
+  if (
+    numRuns !== undefined &&
+    !(Number.isInteger(numRuns) && (numRuns as number) >= 1 && (numRuns as number) <= 100_000)
+  ) {
+    return 'numRuns should be a whole number from 1 to 100000'
+  }
+  return { flows: f as string[], endpoints: e as string[], mode, numRuns: numRuns as number | undefined }
+}
+
+function byName<T extends { name: string }>(items: readonly T[], what: string): Map<string, T> {
+  const out = new Map<string, T>()
+  for (const item of items) {
+    if (out.has(item.name)) throw new ZodzillaError(`Two of the view's ${what} are called ${JSON.stringify(item.name)}`)
+    out.set(item.name, item)
+  }
+  return out
+}
+
+function readJson(request: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks: Buffer[] = []
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_BODY) {
+        reject(new Error('The request is too big'))
+        request.destroy()
+      } else chunks.push(chunk)
+    })
+    request.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'))
+      } catch {
+        reject(new Error("The request isn't JSON"))
+      }
+    })
+    request.on('error', reject)
+  })
+}
+
+function json(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+  response.end(JSON.stringify(body))
+}
+
+const frame = (event: FlowEvent | JobEvent) => `data: ${JSON.stringify(event)}\n\n`
 
 const PAGE = `<!doctype html>
 <html lang="en">
@@ -163,10 +342,37 @@ footer { background: #2a1416; color: #ffb3b5; border-top: 1px solid #5c2326; fon
 footer.on { display: block; }
 footer b { color: #fff; margin-right: 8px; }
 .empty { color: var(--muted); padding: 24px 14px; font-size: 13px; }
+.grid.with-checks { grid-template-columns: 280px minmax(0, 1fr) 360px; }
+nav { background: var(--panel); border-right: 1px solid var(--line); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+nav[hidden] { display: none; }
+.picks { overflow: auto; min-height: 0; }
+.group-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px 4px; font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.group-head .n { margin-left: auto; font-family: var(--mono); font-weight: 400; }
+label.pick { display: flex; align-items: center; gap: 8px; padding: 4px 14px 4px 22px; cursor: pointer; font-family: var(--mono); font-size: 12px; color: var(--text); }
+label.pick:hover { background: var(--panel-2); }
+label.pick .n { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
+label.pick span.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+input[type="checkbox"] { accent-color: var(--accent-2); margin: 0; }
+.search { margin: 10px 14px 4px; width: calc(100% - 28px); background: var(--bg); border: 1px solid var(--line-2); color: var(--text); font: 12px var(--mono); padding: 6px 8px; border-radius: 3px; }
+.search:focus { outline: 1px solid var(--accent-2); }
+.controls { border-top: 1px solid var(--line); padding: 12px 14px; display: grid; gap: 10px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line-2); border-radius: 3px; overflow: hidden; }
+.seg button { font: 11px var(--mono); background: none; color: var(--muted); border: 0; padding: 6px 0; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.runs { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); letter-spacing: .06em; }
+.runs input { width: 80px; background: var(--bg); border: 1px solid var(--line-2); color: var(--text); font: 12px var(--mono); padding: 5px 6px; border-radius: 3px; }
+.buttons { display: flex; gap: 8px; }
+.buttons button { font: 600 12px system-ui, sans-serif; border-radius: 3px; padding: 7px 12px; cursor: pointer; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); }
+.buttons button.primary { background: var(--accent); border-color: var(--accent); color: #fff; flex: 1; }
+.buttons button:disabled { opacity: .45; cursor: default; }
+#jobstatus { font: 11px var(--mono); color: var(--muted); min-height: 16px; }
+#jobstatus.error { color: var(--crash); }
 @media (max-width: 900px) {
   html, body { height: auto; }
   body { display: block; }
-  .grid { display: block; }
+  .grid, .grid.with-checks { display: block; }
+  nav { border-right: 0; border-bottom: 1px solid var(--line); }
+  .picks { max-height: 320px; }
   .left { grid-template-rows: 420px 300px; border-right: 0; }
   aside { border-top: 1px solid var(--line); }
   header { height: auto; flex-wrap: wrap; padding: 10px 16px; gap: 8px 14px; }
@@ -186,6 +392,19 @@ footer b { color: #fff; margin-right: 8px; }
   <div class="stats"><span id="live" class="live off">LIVE</span><span>RUNS <b id="runs">0</b></span><span>CALLS <b id="calls">0</b></span><span>STATE <b id="state">—</b></span><span id="clock"></span></div>
 </header>
 <div class="grid">
+  <nav id="checks" hidden>
+    <div class="panel-title"><span>Checks</span><span id="picked">0 picked</span></div>
+    <div class="picks" id="picks"></div>
+    <div class="controls">
+      <div class="seg" id="mode" title="How to check the endpoints you pick">
+        <button type="button" data-mode="single" aria-pressed="true">One at a time</button>
+        <button type="button" data-mode="chains" aria-pressed="false">As chains</button>
+      </div>
+      <label class="runs">RUNS EACH <input id="numruns" type="number" min="1" max="100000" value="50"></label>
+      <div class="buttons"><button type="button" class="primary" id="run">Run</button><button type="button" id="stop">Stop</button><button type="button" id="finish" title="Close this view">Finish</button></div>
+      <div id="jobstatus"></div>
+    </div>
+  </nav>
   <div class="left">
     <div style="display:grid;grid-template-rows:auto 1fr;min-height:0">
       <div class="panel-title"><span>Flow graph</span><span id="flowname"></span></div>
@@ -230,7 +449,16 @@ window.Live = (function () {
     })
   }
 
+  var job = null
+
   function handle(event) {
+    if (event.type === 'job') {
+      job = event
+      // Show each check as it starts
+      if (event.state === 'running') shown = event.check
+      schedule()
+      return
+    }
     var flow = flowFor(event.flow)
     var now = performance.now()
     if (event.type === 'flow') {
@@ -305,6 +533,7 @@ window.Live = (function () {
     subscribe: function (fn) { listeners.push(fn); schedule() },
     tick: schedule,
     connected: function () { return connected },
+    job: function () { return job },
     percentile: percentile,
     ms: function (value) { return value === null || value === undefined ? '—' : value < 10 ? value.toFixed(1) : String(Math.round(value)) },
   }
@@ -466,6 +695,96 @@ Live.subscribe(function () {
   fail.textContent = ''
   flow.failures.forEach(function (f) { var d = el('div'); d.appendChild(el('b', {}, 'FAILURE')); d.appendChild(document.createTextNode(f.headline)); fail.appendChild(d) })
 })
+// The checks this view can run, to pick from
+var token = document.body.getAttribute('data-token')
+var mode = 'single'
+function post(path, body) {
+  return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-zodzilla-token': token }, body: JSON.stringify(body || {}) })
+    .then(function (response) { return response.json().then(function (json) { if (!response.ok) throw new Error(json.error || response.statusText); return json }) })
+}
+function groupOf(name) {
+  var path = /^[A-Z]+ \\/([^/]+)/.exec(name)
+  if (path) return path[1]
+  var dot = name.indexOf('.')
+  return dot > 0 ? name.slice(0, dot) : 'other'
+}
+function picked(kind) {
+  return Array.prototype.slice.call(document.querySelectorAll('input[data-' + kind + ']:checked')).map(function (box) { return box.getAttribute('data-' + kind) })
+}
+function countPicked() {
+  var n = picked('flow').length + picked('endpoint').length
+  document.getElementById('picked').textContent = n + ' picked'
+  document.getElementById('run').disabled = !n || !!(Live.job() && Live.job().state === 'running')
+}
+function buildChecks(catalog) {
+  if (!catalog.flows.length && !catalog.endpoints.length) return
+  document.getElementById('checks').hidden = false
+  document.querySelector('.grid').classList.add('with-checks')
+  var picks = document.getElementById('picks')
+  if (catalog.flows.length) {
+    var head = el('div', { class: 'group-head' }, 'Flows'); head.appendChild(el('span', { class: 'n' }, String(catalog.flows.length)))
+    picks.appendChild(head)
+    catalog.flows.forEach(function (flow) {
+      var label = el('label', { class: 'pick' })
+      label.appendChild(el('input', { type: 'checkbox', 'data-flow': flow.name }))
+      label.appendChild(el('span', { class: 'name', title: flow.name }, flow.name))
+      label.appendChild(el('span', { class: 'n' }, flow.steps.length + ' steps'))
+      picks.appendChild(label)
+    })
+  }
+  if (catalog.endpoints.length) {
+    var search = el('input', { class: 'search', type: 'search', placeholder: 'Filter ' + catalog.endpoints.length + ' endpoints' })
+    picks.appendChild(search)
+    var groups = {}
+    catalog.endpoints.forEach(function (endpoint) { (groups[groupOf(endpoint.name)] = groups[groupOf(endpoint.name)] || []).push(endpoint.name) })
+    var rows = []
+    Object.keys(groups).sort().forEach(function (group) {
+      var head = el('label', { class: 'group-head', style: 'cursor:pointer' })
+      var all = el('input', { type: 'checkbox' })
+      head.appendChild(all); head.appendChild(document.createTextNode(group)); head.appendChild(el('span', { class: 'n' }, String(groups[group].length)))
+      picks.appendChild(head)
+      var boxes = []
+      groups[group].forEach(function (name) {
+        var label = el('label', { class: 'pick' })
+        var box = el('input', { type: 'checkbox', 'data-endpoint': name })
+        label.appendChild(box); label.appendChild(el('span', { class: 'name', title: name }, name))
+        picks.appendChild(label)
+        boxes.push(box); rows.push({ name: name, label: label, head: head })
+      })
+      // A group's box picks every endpoint in it that the filter shows
+      all.addEventListener('change', function () { boxes.forEach(function (box) { if (box.parentNode.style.display !== 'none') box.checked = all.checked }); countPicked() })
+    })
+    search.addEventListener('input', function () {
+      var q = search.value.toLowerCase(), shown = {}
+      rows.forEach(function (row) { var on = row.name.toLowerCase().indexOf(q) !== -1; row.label.style.display = on ? '' : 'none'; if (on) shown[row.head.textContent] = true })
+      rows.forEach(function (row) { row.head.style.display = shown[row.head.textContent] ? '' : 'none' })
+    })
+  }
+  picks.addEventListener('change', countPicked)
+  Array.prototype.forEach.call(document.querySelectorAll('#mode button'), function (button) {
+    button.addEventListener('click', function () {
+      mode = button.getAttribute('data-mode')
+      Array.prototype.forEach.call(document.querySelectorAll('#mode button'), function (b) { b.setAttribute('aria-pressed', String(b === button)) })
+    })
+  })
+  document.getElementById('run').addEventListener('click', function () {
+    var numRuns = Number(document.getElementById('numruns').value) || undefined
+    post('/run', { flows: picked('flow'), endpoints: picked('endpoint'), mode: mode, numRuns: numRuns }).catch(showError)
+  })
+  document.getElementById('stop').addEventListener('click', function () { post('/stop').catch(showError) })
+  document.getElementById('finish').addEventListener('click', function () { post('/finish').catch(showError) })
+  countPicked()
+}
+function showError(error) { var status = document.getElementById('jobstatus'); status.className = 'error'; status.textContent = error.message }
+Live.subscribe(function () {
+  var job = Live.job(), status = document.getElementById('jobstatus')
+  if (!job) return
+  status.className = job.error ? 'error' : ''
+  status.textContent = job.state === 'running' ? 'Running ' + job.index + ' of ' + job.total + ': ' + job.check : job.error ? job.error : 'Done. Pick more, and run again'
+  document.getElementById('stop').disabled = job.state !== 'running'
+  countPicked()
+})
+fetch('/catalog').then(function (response) { return response.json() }).then(buildChecks)
 setInterval(function () { document.getElementById('clock').textContent = new Date().toISOString().slice(11, 19) + 'Z'; Live.tick() }, 300)
 </script>
 </body>

@@ -109,6 +109,15 @@ describe('zodzilla/view', () => {
     expect(await page.text()).toContain('<title>zodzilla live</title>')
   })
 
+  test("the page's own script parses, as it's served", async () => {
+    live = await view()
+    const html = await (await fetch(live.url)).text()
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]!)
+    expect(scripts.length).toBeGreaterThan(0)
+    // Parsing is all this does: the script only runs in a browser
+    for (const script of scripts) expect(() => new Function(script)).not.toThrow()
+  })
+
   test('streams events to the page as the flow runs', async () => {
     live = await view()
     const watching = events(`${live.url}events`, finished)
@@ -123,5 +132,116 @@ describe('zodzilla/view', () => {
     await zz.checkFlow(notes(), { numRuns: 2, onEvent: live.onEvent })
     const seen = await events(`${live.url}events`, finished)
     expect(seen.map((event) => event.type)).toEqual(['flow', 'run', 'step', 'step', 'run', 'step', 'step', 'done'])
+  })
+})
+
+describe('choosing checks in the page', () => {
+  let live: View | undefined
+  afterEach(async () => {
+    await live?.close()
+    live = undefined
+  })
+
+  const Item = z.object({ name: z.string() })
+  const ItemId = z.object({ id: z.uuid() })
+  function itemEndpoints() {
+    const store = new Set<string>()
+    return [
+      zz.endpoint('items.create', Item, () => {
+        const id = crypto.randomUUID()
+        store.add(id)
+        return { id }
+      }),
+      zz.endpoint('items.get', ItemId, (input) => {
+        if (!store.has(ItemId.parse(input).id)) throw Object.assign(new Error('Not found'), { status: 404 })
+        return { id: input.id }
+      }),
+    ]
+  }
+
+  const tokenOf = async (url: string) => /data-token="([0-9a-f-]+)"/.exec(await (await fetch(url)).text())![1]!
+  const run = (url: string, token: string | undefined, body: unknown) =>
+    fetch(`${url}run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { 'x-zodzilla-token': token } : {}) },
+      body: JSON.stringify(body),
+    })
+
+  test('lists the flows and endpoints it was given', async () => {
+    live = await view({ checks: { flows: [notes()], endpoints: itemEndpoints() } })
+    const catalog = await (await fetch(`${live.url}catalog`)).json()
+    expect(catalog).toEqual({
+      flows: [
+        {
+          name: 'notes',
+          steps: [
+            { step: 1, endpoint: 'notes.create' },
+            { step: 2, endpoint: 'notes.get' },
+          ],
+        },
+      ],
+      endpoints: [{ name: 'items.create' }, { name: 'items.get' }],
+      running: false,
+    })
+  })
+
+  test('runs the flows you pick, streaming them like any other check', async () => {
+    live = await view({ checks: { flows: [notes()], options: { numRuns: 3 } } })
+    const token = await tokenOf(live.url)
+    const watching = events(`${live.url}events`, (seen) =>
+      seen.some((event) => (event as { state?: string }).state === 'idle'),
+    )
+    expect((await run(live.url, token, { flows: ['notes'], endpoints: [] })).status).toBe(202)
+    const seen = await watching
+    expect(seen.filter((event) => event.type === 'step')).toHaveLength(6)
+    expect(seen.find((event) => event.type === 'done')).toMatchObject({ flow: 'notes', passed: true, runs: 3 })
+  })
+
+  test('runs endpoints one at a time, with bad input too, or as chains', async () => {
+    live = await view({ checks: { endpoints: itemEndpoints(), options: { numRuns: 4 } } })
+    const token = await tokenOf(live.url)
+    const idle = (seen: zz.FlowEvent[]) => seen.filter((event) => (event as { state?: string }).state === 'idle').length
+    let watching = events(`${live.url}events`, (seen) => idle(seen) >= 1)
+    await run(live.url, token, { flows: [], endpoints: ['items.get'], mode: 'single' })
+    let seen = await watching
+    expect(seen.find((event) => event.type === 'flow')).toMatchObject({ flow: 'items.get' })
+    expect(seen.find((event) => event.type === 'step')).toMatchObject({ bad: expect.any(String) })
+    watching = events(`${live.url}events`, (seen) => idle(seen) >= 2)
+    await run(live.url, token, { flows: [], endpoints: ['items.create', 'items.get'], mode: 'chains' })
+    seen = await watching
+    expect(seen.filter((event) => event.type === 'flow').at(-1)).toMatchObject({ flow: 'chains of 2 endpoints' })
+  })
+
+  test("won't run without the page's token, from another site, or what it wasn't given", async () => {
+    live = await view({ checks: { flows: [notes()] } })
+    const token = await tokenOf(live.url)
+    expect((await run(live.url, undefined, { flows: ['notes'], endpoints: [] })).status).toBe(403)
+    const elsewhere = await fetch(`${live.url}run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-zodzilla-token': token, origin: 'https://example.com' },
+      body: JSON.stringify({ flows: ['notes'], endpoints: [] }),
+    })
+    expect(elsewhere.status).toBe(403)
+    const unknown = await run(live.url, token, { flows: ['rm -rf'], endpoints: [] })
+    expect(unknown.status).toBe(400)
+    expect(await unknown.json()).toEqual({ error: 'No flow called "rm -rf"' })
+  })
+
+  test('one run at a time', async () => {
+    const slow = zz.endpoint('slow.wait', z.object({}), () => new Promise((resolve) => setTimeout(resolve, 20)))
+    const waiting = zz.flow('notes', ({ step }) => void step(slow))
+    live = await view({ checks: { flows: [waiting], options: { numRuns: 50 } } })
+    const token = await tokenOf(live.url)
+    expect((await run(live.url, token, { flows: ['notes'], endpoints: [] })).status).toBe(202)
+    expect((await run(live.url, token, { flows: ['notes'], endpoints: [] })).status).toBe(409)
+  })
+
+  test('finishing from the page closes the view', async () => {
+    live = await view({ checks: { flows: [notes()] } })
+    const token = await tokenOf(live.url)
+    const finished = await fetch(`${live.url}finish`, { method: 'POST', headers: { 'x-zodzilla-token': token } })
+    expect(finished.status).toBe(200)
+    await live.closed
+    live = undefined
   })
 })

@@ -922,7 +922,20 @@ test('collaborating on a project', () => zz.checkFlow(collaborate, { actors, onE
 
 It listens on loopback only, since what it shows can include your app's data. A page opened late catches up on what's happened so far, and once the checks finish, the page keeps what it's shown. `view({ keepOpen: true })` keeps the process running so the page stays live, and `view({ port })` picks the port.
 
-`onEvent` works on its own, too: it's told about the flow, each run, each step and each failure, as plain data, to send wherever you like.
+To pick what to check from the page, give `view` the checks it may run:
+
+```ts
+const live = await view({
+  checks: { flows: [collaborate, shareDocument], endpoints: fromTrpc(appRouter), options: { actors } },
+  keepOpen: true,
+})
+console.log(live.url)
+await live.closed // until you press Finish in the page
+```
+
+The page lists them in a sidebar: the flows, and the endpoints by the first part of their names, with a filter. Tick the ones you want, choose how many runs each gets, and press Run. Flows run as they are. Endpoints run one at a time, each as a flow of one step, with bad input too, or together as [chains](#chains), drawn as a graph of which endpoints make the ids others take. Each check opens in its own tab as it starts, and Stop stops after the one running. Only the page itself can start checks: it carries a token that other sites can't read, and the view only runs checks it was given.
+
+`onEvent` works on its own, too: it's told about the flow, each run, each step and each failure, as plain data, to send wherever you like. `zz.checkChains` takes it as well.
 
 ### Setting flows up with an agent
 
