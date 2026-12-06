@@ -272,6 +272,8 @@ export interface Settings {
    * calls, where taking a call out can make a later one fail some other way
    */
   sameFailure?: boolean
+  /** Told before each call of the property, and whether it's a try at simplifying a failure */
+  onTry?: ((shrinking: boolean) => void) | undefined
 }
 
 /** maxFailures from the options, checked */
@@ -327,6 +329,7 @@ export async function runPass<T>(
     const capped = async (value: T) => {
       if (tries === undefined && ++run <= seen) return
       if (tries !== undefined && tries++ >= maxShrinks) return void (stopped = true)
+      settings.onTry?.(tries !== undefined)
       try {
         await property(value)
       } catch (error) {

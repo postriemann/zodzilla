@@ -54,6 +54,7 @@ export {
   type Expectation,
   type Flow,
   type FlowBuilder,
+  type FlowEvent,
   type FlowOptions,
   type FlowPlan,
   type FlowStats,

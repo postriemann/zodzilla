@@ -865,6 +865,53 @@ export interface FlowOptions extends Options {
    * It must be turned away, as invalid or denied, even with real state behind it
    */
   invalidAt?: 'last' | 'each'
+  /**
+   * Told what happens as the check goes, as plain data: the flow, each run, each step, each failure, and the
+   * end. zodzilla/view shows it live. What it throws is ignored
+   */
+  onEvent?: (event: FlowEvent) => void
+}
+
+/** What a check tells onEvent */
+export type FlowEvent =
+  | {
+      type: 'flow'
+      flow: string
+      /** Each step, with the steps it refers to in `after` */
+      steps: { step: number; endpoint: string; as: string; expect: Expectation; after: number[] }[]
+    }
+  | { type: 'run'; flow: string; run: number; shrinking: boolean }
+  | {
+      type: 'step'
+      flow: string
+      run: number
+      step: number
+      /** How the call was sorted, or that it didn't run */
+      kind: Classification['kind'] | 'skipped'
+      ms?: number
+      /** Why it was skipped */
+      reason?: string
+      /** The start of what it sent, and of what it got back */
+      sent?: string
+      got?: string
+      /** How the bad input it got first was sorted, with invalidAt */
+      bad?: Classification['kind']
+    }
+  | { type: 'failure'; flow: string; step: number; headline: string }
+  | { type: 'done'; flow: string; passed: boolean; runs: number }
+
+/** Calls `listener` with each event, ignoring what it throws, so a broken view can't fail a check */
+function emitter(listener: ((event: FlowEvent) => void) | undefined): (event: FlowEvent) => void {
+  if (!listener) return () => {}
+  let warned = false
+  return (event) => {
+    try {
+      listener(event)
+    } catch (error) {
+      if (!warned) console.warn(`zodzilla: onEvent threw, and will be ignored: ${String(error)}`)
+      warned = true
+    }
+  }
 }
 
 /** What a flow's steps did, across its runs */
@@ -1174,6 +1221,20 @@ async function checkWith(
     // Taking a step out can make a later one fail some other way, like a step that needed it coming back not found
     sameFailure: true,
   }
+  const emit = emitter(options.onEvent)
+  let run = 0
+  settings.onTry = (shrinking) => emit({ type: 'run', flow: flow.name, run: ++run, shrinking })
+  emit({
+    type: 'flow',
+    flow: flow.name,
+    steps: flow.steps.map((step, i) => ({
+      step: i + 1,
+      endpoint: step.endpoint.name,
+      as: step.as ?? actors[0]!.name,
+      expect: step.expect,
+      after: [...new Set(refsIn(step.template))].sort((a, b) => a - b).map((n) => n + 1),
+    })),
+  })
   const found = new Failures(settings)
   const stats: StepStats[] = flow.steps.map((step, i) => ({
     step: i + 1,
@@ -1229,6 +1290,18 @@ async function checkWith(
     plan: FlowPlan,
   ) => {
     const counts = stats[record.step - 1]!
+    emit({
+      type: 'step',
+      flow: flow.name,
+      run,
+      step: record.step,
+      kind: record.skipped === undefined && record.classification ? record.classification.kind : 'skipped',
+      ...(record.ms === undefined ? {} : { ms: record.ms }),
+      ...(record.skipped === undefined ? {} : { reason: record.skipped }),
+      ...(record.input === undefined ? {} : { sent: short(fc.stringify(record.input)) }),
+      ...(record.outcome ? { got: gotBack(record) } : {}),
+      ...(record.bad?.classification ? { bad: record.bad.classification.kind } : {}),
+    })
     const { bad } = record
     if (bad?.classification && called.bad) {
       if (counts.badInput) tallyOutcome(counts.badInput, bad.classification)
@@ -1300,6 +1373,11 @@ async function checkWith(
     found,
   )
   if (!found.all.length && !settings.replay) warnUnchecked(flow, stats, ran.runs)
+  for (const group of found.all) {
+    const step = Number(/^step (\d+):/.exec(group.kind)?.[1] ?? 0)
+    emit({ type: 'failure', flow: flow.name, step, headline: group.failure.message.split('\n')[0]! })
+  }
+  emit({ type: 'done', flow: flow.name, passed: !found.all.length, runs: ran.runs })
   found.report()
   return {
     runs: ran.runs,

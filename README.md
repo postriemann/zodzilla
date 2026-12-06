@@ -903,6 +903,23 @@ const records = await zz.runPlan(plan, async (step, input) => {
 
 `zz.planFlow` gives plans as a fast-check arbitrary, and the same seed always gives the same plans. A field that may take an id from the pool is written as `{ "$pool": { "pick": 734, "kind": "project", "otherwise": "…" } }`, and with `invalidAt`, a step has its bad input in `bad`. `zz.runPlan` runs one with your own `execute(step, input, which)`, where `which` is `'good'`, or `'bad'` for bad input, filling in references and draws from the pool from earlier steps, and resolves to a record of each step: what it sent, how it was sorted (by `zz.classify`, or your own `classify: (outcome, step) => …`), what it gave back, and how long it took in `ms`, or why it was skipped. Run the same plan against two builds and compare the records. `zz.planToJson` and `zz.planFromJson` write and read plans as JSON, keeping the dates, BigInts, maps, sets and `undefined` that JSON can't carry on its own.
 
+### Watching flows live
+
+`zodzilla/view` starts a page that shows flows as they're checked: each flow as a graph of its steps, with how each step's calls were sorted and how long they took, the latest run's calls, and what failed.
+
+```ts
+import { view } from 'zodzilla/view'
+
+const live = await view()
+console.log(live.url) // http://127.0.0.1:53121/
+
+test('collaborating on a project', () => zz.checkFlow(collaborate, { actors, onEvent: live.onEvent }))
+```
+
+It listens on loopback only, since what it shows can include your app's data. A page opened late catches up on what's happened so far, and once the checks finish, the page keeps what it's shown. `view({ keepOpen: true })` keeps the process running so the page stays live, and `view({ port })` picks the port.
+
+`onEvent` works on its own, too: it's told about the flow, each run, each step and each failure, as plain data, to send wherever you like.
+
 ### Setting flows up with an agent
 
 zodzilla comes with a skill for coding agents like Claude Code, in `skills/zodzilla-flows/SKILL.md`. It walks an agent through setting flows up for your app: finding its endpoints and who calls them, running chains, writing the journeys that matter as flows, and reading what they find, without pointing anything at real data or changing what a step expects to make it pass. To use it with Claude Code, copy it into your project:
@@ -1158,6 +1175,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.checkFlow(flow, options)`                   | Check a flow                                                                                                                                               |
 | `zz.checkChains(endpoints, options)`            | Check random chains of calls, worked out from names. See [Chains](#chains)                                                                                 |
 | `zz.isId(key, value)`                           | The default rule for which values in what a call returns are ids, for the [id pool](#ids-with-no-setup)                                                    |
+| `view(options)`                                 | From `zodzilla/view`: a page that shows flows live as they're checked. See [Watching flows live](#watching-flows-live)                                     |
 | `zz.endpoint(name, input, call)`                | An endpoint for a flow or a suite, that knows what `call` returns                                                                                          |
 | `zz.gen(arbitrary)`                             | A field of a step's input, made by a fast-check arbitrary                                                                                                  |
 | `zz.planFlow(flow, options)`                    | Plans for runs of a flow, as plain data, from a fast-check arbitrary                                                                                       |
