@@ -341,14 +341,17 @@ const HOSTILE_EVERY = 20
 
 /**
  * Mixes in values that pass validation but make databases and other code downstream fall over, each about
- * one time in HOSTILE_EVERY. Shrinking one first tries a value from `arb`, so a failure that isn't about it
- * drops back to an ordinary value
+ * one time in HOSTILE_EVERY
  */
 export const withHostile = <T>(arb: fc.Arbitrary<T>, hostile: fc.Arbitrary<T>[]): fc.Arbitrary<T> =>
-  hostile.length ? new WithHostile(arb, hostile) : arb
+  hostile.length ? new Mixed(arb, hostile, hostile.length, HOSTILE_EVERY) : arb
+
+/** Mixes in values from `extra`, about `share` of the time (from 0 to 1) */
+export const withShare = <T>(arb: fc.Arbitrary<T>, extra: fc.Arbitrary<T>, share: number): fc.Arbitrary<T> =>
+  new Mixed(arb, [extra], Math.round(share * 1000), 1000)
 
 /** The context of a mixed-in value: which one, its own context, and how to make the ordinary value instead */
-class Mixed {
+class Picked {
   constructor(
     readonly index: number,
     readonly context: unknown,
@@ -357,22 +360,29 @@ class Mixed {
   ) {}
 }
 
-// Like fc.oneof with cross-shrinking, but an ordinary value goes through untouched, which matters when it's as
-// cheap to make as an integer
-class WithHostile<T> extends fc.Arbitrary<T> {
+/**
+ * Like fc.oneof with cross-shrinking: `odds` times in `outOf`, a value from one of `extra` in turn, else one
+ * from `arb`. But an ordinary value goes through untouched, which matters when it's as cheap to make as an
+ * integer. Shrinking a mixed-in value first tries one from `arb`, so a failure that isn't about it drops back
+ * to an ordinary value
+ */
+class Mixed<T> extends fc.Arbitrary<T> {
   constructor(
     private readonly arb: fc.Arbitrary<T>,
-    private readonly hostile: fc.Arbitrary<T>[],
+    private readonly extra: fc.Arbitrary<T>[],
+    private readonly odds: number,
+    private readonly outOf: number,
   ) {
     super()
   }
 
   generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<T> {
-    const pick = mrng.nextInt(1, HOSTILE_EVERY)
-    if (pick > this.hostile.length) return this.arb.generate(mrng, biasFactor)
+    const pick = mrng.nextInt(1, this.outOf)
+    if (pick > this.odds) return this.arb.generate(mrng, biasFactor)
+    const index = (pick - 1) % this.extra.length
     const ordinary = mrng.clone()
-    const value = this.hostile[pick - 1]!.generate(mrng, biasFactor)
-    return new fc.Value(value.value_, new Mixed(pick - 1, value.context, ordinary, biasFactor))
+    const value = this.extra[index]!.generate(mrng, biasFactor)
+    return new fc.Value(value.value_, new Picked(index, value.context, ordinary, biasFactor))
   }
 
   canShrinkWithoutContext(value: unknown): value is T {
@@ -380,13 +390,13 @@ class WithHostile<T> extends fc.Arbitrary<T> {
   }
 
   shrink(value: T, context: unknown): fc.Stream<fc.Value<T>> {
-    if (!(context instanceof Mixed)) return this.arb.shrink(value, context)
+    if (!(context instanceof Picked)) return this.arb.shrink(value, context)
     const { index, ordinary, biasFactor } = context
     return fc.Stream.of(ordinary)
       .map((mrng) => this.arb.generate(mrng.clone(), biasFactor))
       .join(
-        this.hostile[index]!.shrink(value, context.context).map(
-          (shrunk) => new fc.Value(shrunk.value_, new Mixed(index, shrunk.context, ordinary, biasFactor)),
+        this.extra[index]!.shrink(value, context.context).map(
+          (shrunk) => new fc.Value(shrunk.value_, new Picked(index, shrunk.context, ordinary, biasFactor)),
         ),
       )
   }

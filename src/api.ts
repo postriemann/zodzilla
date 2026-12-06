@@ -2,7 +2,15 @@ export { default as fc } from 'fast-check'
 export { check, type CheckOptions, type CheckParsedOptions, type Outcome, trpc } from './check.js'
 export { describeSchema, ZodzillaError } from './internal.js'
 export { invalid, type InvalidInput } from './invalid.js'
-export { type Matcher, type MatchedSchema, type MatchInfo, override, type Options, type Override } from './options.js'
+export {
+  type Matcher,
+  type MatchedSchema,
+  type MatchInfo,
+  mixIn,
+  override,
+  type Options,
+  type Override,
+} from './options.js'
 export { checkRoute, type HeaderSource, jsonQuery, type OutgoingRequest, rawBody, type RouteOptions } from './route.js'
 export { CheckFailure, type CheckStats, type Rejections } from './runner.js'
 export { type Served, serve } from './serve.js'
@@ -17,3 +25,4 @@ export {
   step,
   type StepOptions,
 } from './sequence.js'
+export type { Sentinel } from './leaks.js'

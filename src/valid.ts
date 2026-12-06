@@ -5,6 +5,7 @@ import {
   type Context,
   type Path,
   type Schema,
+  acceptedOf,
   BOUNDARY_ITEMS,
   checksOf,
   collection,
@@ -18,11 +19,12 @@ import {
   unsupported,
   validated,
   withContext,
+  withShare,
   ZodzillaError,
 } from './internal.js'
 import { ArrayOf } from './arrays.js'
 import { bigintArb, dateArb, numberArb } from './numbers.js'
-import type { Options } from './options.js'
+import { MixIn, type Options } from './options.js'
 import { fromPattern, stringArb } from './strings.js'
 import { buildChoices, noOptions, probeCache, unionOptions } from './union.js'
 
@@ -41,9 +43,13 @@ const READS_CHECKS = new Set(['string', 'number', 'bigint', 'date', 'array', 'se
 
 export function arbitrary(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> {
   const override = overrideFor(schema, path, ctx)
-  if (override) return override
-  const arb = build(schema, path, ctx)
-  return READS_CHECKS.has(defOf(schema).type) || checksOf(schema).length === 0 ? arb : validated(arb, schema, path, ctx)
+  if (override && !(override instanceof MixIn)) return override
+  const built = build(schema, path, ctx)
+  const arb =
+    READS_CHECKS.has(defOf(schema).type) || checksOf(schema).length === 0 ? built : validated(built, schema, path, ctx)
+  if (!override) return arb
+  const fitting = acceptedOf(override.values, schema)
+  return fitting.length ? withShare(arb, fc.constantFrom(...fitting), override.share) : arb
 }
 
 function build(schema: Schema, path: Path, ctx: Context): fc.Arbitrary<unknown> {

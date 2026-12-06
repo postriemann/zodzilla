@@ -3,6 +3,7 @@ import type * as core from 'zod/v4/core'
 import { $ZodError, safeParse } from 'zod/v4/core'
 import { type Schema, accepts, issueList, warnOnce, ZodzillaError } from './internal.js'
 import { type InvalidInput, acceptsAnything, describeInvalid, invalid } from './invalid.js'
+import { type Sentinel, leaked, showSentinel } from './leaks.js'
 import type { Options } from './options.js'
 import {
   type CheckStats,
@@ -37,6 +38,12 @@ interface SharedOptions<S extends Schema> extends Options {
   around?: (call: () => Promise<unknown>, input: unknown) => Promise<unknown>
   /** If given, whatever fn returns for valid input must match it */
   output?: Schema
+  /**
+   * Text that must never come back, in what fn returns or the message of an error it throws, like another
+   * tenant's names and ids. A string is matched exactly, and a regex as it says. Text that was in the input
+   * too doesn't count
+   */
+  mustNotContain?: readonly Sentinel[]
   /**
    * Errors fn may throw on valid input because they're part of how it works (not found, insufficient
    * funds): a list of error classes, or a predicate. Anything else thrown on valid input is a failure
@@ -151,6 +158,21 @@ async function checkAs(
   const raw = options.given !== 'parsed'
   const examples = options.examples ?? []
   const stats = newStats()
+  // Throws if fn handed back text from mustNotContain that it wasn't given
+  const noLeaks = (outcome: Outcome, input: unknown) => {
+    const sentinel = leaked(options.mustNotContain ?? [], outcome.threw ? outcome.error : outcome.value, input)
+    if (sentinel === undefined) return
+    const text = showSentinel(sentinel)
+    throw outcome.threw
+      ? new Verdict(`${subject} threw an error whose message has text from mustNotContain: ${text}`, {
+          thrown: outcome.error,
+          kind: 'leak',
+        })
+      : new Verdict(`${subject} returned text from mustNotContain: ${text}`, {
+          notes: [['returned', fc.stringify(outcome.value)]],
+          kind: 'leak',
+        })
+  }
   const shown = (value: unknown) => ({
     input: value,
     rows: [['input', fc.stringify(value)]] as Note[],
@@ -165,8 +187,11 @@ async function checkAs(
       stats.valid.runs++
       const outcome = await run(fn, value, options.around)
       if (outcome.threw) {
-        if (allowed(options.allowErrors, outcome.error)) return tally(stats.valid.refused, errorName(outcome.error))
-        throw new Verdict(`${subject} threw on valid input`, { thrown: outcome.error })
+        if (!allowed(options.allowErrors, outcome.error)) {
+          throw new Verdict(`${subject} threw on valid input`, { thrown: outcome.error })
+        }
+        noLeaks(outcome, value)
+        return tally(stats.valid.refused, errorName(outcome.error))
       }
       if (options.output) {
         const result = safeParse(options.output, outcome.value)
@@ -179,6 +204,7 @@ async function checkAs(
           })
         }
       }
+      noLeaks(outcome, value)
       stats.valid.succeeded++
     },
     shown,
@@ -216,6 +242,7 @@ async function checkAs(
       stats.invalid.runs++
       const outcome = await run(fn, bad.value, options.around)
       if (rejected(outcome, bad)) {
+        noLeaks(outcome, bad.value)
         return tally(stats.invalid.rejected, outcome.threw ? errorName(outcome.error) : 'returned a value')
       }
       const notes: Note[] = [['why bad', issueList(bad.issues)]]

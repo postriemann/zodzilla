@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import { safeParse } from 'zod/v4/core'
 import { type Schema, issueList, warnOnce, ZodzillaError } from './internal.js'
 import { acceptsAnything } from './invalid.js'
+import { type Sentinel, leakedFrom, showSentinel } from './leaks.js'
 import type { Options } from './options.js'
 import { type Bad, type Sent, clip, parseJson, requestsFor } from './requests.js'
 import {
@@ -43,6 +44,11 @@ export interface RouteOptions<S extends Schema = Schema> extends Options {
   decodeQuery?: (text: string) => unknown
   /** If given, the JSON a valid request gets back (with a 2xx status) must match it */
   response?: Schema
+  /**
+   * Text that must never come back, in any response's body or headers, like another tenant's names and ids. A
+   * string is matched exactly, and a regex as it says. Text that was in the request too doesn't count
+   */
+  mustNotContain?: readonly Sentinel[]
   /** Statuses a valid body may get besides 2xx and 3xx, like [404, 409]. Anything else is a failure */
   allowStatus?: readonly number[]
   /**
@@ -162,6 +168,19 @@ export async function checkRoute<S extends Schema>(
     ['status', String(reply.status)],
     ['response', clip(reply.text) || '(empty)'],
   ]
+  // Throws if a response carries text from mustNotContain that its request didn't
+  const noLeaks = (
+    reply: { status: number; text: string; headers: Record<string, string> },
+    sent: Sent,
+    notes: Note[] = [],
+  ) => {
+    const leak = leakedFrom(options.mustNotContain ?? [], reply, sent)
+    if (!leak) return
+    throw new Verdict(`${subject} sent back text from mustNotContain: ${showSentinel(leak.sentinel)}`, {
+      notes: [...notes, ['found in', leak.place], ...replyNotes(reply)],
+      kind: 'leak',
+    })
+  }
   const examples = (options.examples ?? []).map(requests.example)
 
   await runPass(
@@ -192,6 +211,7 @@ export async function checkRoute<S extends Schema>(
           })
         }
       }
+      noLeaks(reply, sent)
       if (reply.status >= 400) tally(stats.valid.refused, String(reply.status))
       else stats.valid.succeeded++
     },
@@ -222,6 +242,7 @@ export async function checkRoute<S extends Schema>(
       // Broken encoding only has to be handled: a lenient decoder may well make sense of it
       const expected = bad.part === 'params' && !rejectStatus.includes(404) ? [...rejectStatus, 404] : rejectStatus
       if (bad.malformed ? reply.status < 500 : expected.includes(reply.status)) {
+        noLeaks(reply, bad, [why])
         return tally(stats.invalid.rejected, String(reply.status))
       }
       const instead = bad.malformed ? 'instead of handling it' : `instead of rejecting it with ${expected.join(' or ')}`
@@ -283,7 +304,10 @@ export async function checkRoute<S extends Schema>(
           )
         }
       }
-      if (rejected) return tally(turnedAway.rejected, String(reply.status))
+      if (rejected) {
+        noLeaks(reply, sent, notes)
+        return tally(turnedAway.rejected, String(reply.status))
+      }
       const headline =
         reply.status < 400
           ? `${subject} let in ${what}`
@@ -307,7 +331,9 @@ export async function checkRoute<S extends Schema>(
   return stats
 }
 
-export type Reply = { status: number; text: string; logged: unknown } | { error: unknown }
+export type Reply =
+  | { status: number; text: string; headers: Record<string, string>; logged: unknown }
+  | { error: unknown }
 
 /**
  * Sends requests to a handler, with the route's headers and its good credentials, unless it's handed broken
@@ -346,6 +372,7 @@ export function sender(
         return {
           status: response.status,
           text: await response.text(),
+          headers: response.headers ? Object.fromEntries(response.headers) : {},
           logged: logged.map(errorIn).find((error) => error !== undefined) ?? logged[0],
         }
       }

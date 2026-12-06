@@ -398,7 +398,7 @@ As `auth`, the signature gets broken too, so a webhook that doesn't check it fai
 zodzilla: None of the 100 valid bodies sent to POST /orders/find succeeded: all 100 got 404, which allowStatus lets through. ...
 ```
 
-Set `minSuccesses` to make that a failure instead, like `minSuccesses: 10`, or to `0` to turn the warning off. To get further, give the field that decides it an override that makes values your code knows about. See [Custom values](#custom-values).
+Set `minSuccesses` to make that a failure instead, like `minSuccesses: 10`, or to `0` to turn the warning off. To get further, mix values your code knows about into the field that decides it, like an id that exists: `overrides: [zz.mixIn(GetOrder.shape.id, ['ord_1'])]`. See [Custom values](#custom-values), and for ids that earlier calls create, [sequences](#getting-past-not-found-with-sequences).
 
 A check resolves to counts of what happened, if you want to look yourself:
 
@@ -430,6 +430,7 @@ Only `method`, `path`, and a schema for at least one of `body`, `query` and `par
 | `params`                     | The Zod schema for the path parameters, a `z.object()` with a field for each `:name` in `path`                                                   |
 | `encodeQuery`, `decodeQuery` | How to write a query string, and read it back, when it isn't one field per name, like `...zz.jsonQuery('input')`                                 |
 | `response`                   | A schema the JSON response must match, when a good request succeeds                                                                              |
+| `mustNotContain`             | Text that must never come back, like another tenant's. See [Catching data leaks](#catching-data-leaks-between-tenants)                           |
 | `allowStatus`                | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure                                               |
 | `minSuccesses`               | How many good requests must get a 2xx or 3xx. Without it, zodzilla warns when none do                                                            |
 | `rejectStatus`               | The statuses a bad request must get. Default `[400, 422]`                                                                                        |
@@ -474,6 +475,7 @@ Good input must not make it throw. Bad input must make it throw a `ZodError`, or
 | `name`                                                               | What reports call the function, when you pass a wrapper around the one you're testing                                                                                      |
 | `around`                                                             | Wraps every call. See [Wrapping each call](#wrapping-each-call)                                                                                                            |
 | `output`                                                             | A schema for what it returns                                                                                                                                               |
+| `mustNotContain`                                                     | Text that must never come back, in what it returns or an error it throws. See [Catching data leaks](#catching-data-leaks-between-tenants)                                  |
 | `allowErrors`                                                        | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |
 | `minSuccesses`                                                       | How many good inputs must not throw. Without it, zodzilla warns when every one throws an error from `allowErrors`                                                          |
 | `given: 'parsed'`                                                    | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
@@ -599,6 +601,12 @@ zz.checkRoute(app.fetch, {
 
 The override is keyed by the schema object itself, so it applies wherever that schema is used.
 
+To keep what zodzilla makes and add some values of your own, like ids that exist, use `zz.mixIn` instead. They go in half the time, or `{ share: 0.2 }` of it, and only where the schema accepts them:
+
+```ts
+overrides: [zz.mixIn(GetOrder.shape.id, ['ord_1', 'ord_2'])]
+```
+
 When you can't import the schema, because it's built inside a library's union say, pass a function instead. zodzilla calls it with each schema, its path and some `info`, and uses the arbitrary wherever it returns true. Match on the path, a `.describe()` or `.meta()` description, or what `info` says:
 
 ```ts
@@ -612,6 +620,35 @@ overrides: [
 ```
 
 Paths read the way they do in zodzilla's messages: `user.email`, `ids[]` for any item in `ids`, and `''` for the whole input. `info.description` is zodzilla's few words on the schema, the same as its messages use, and `zz.describeSchema(schema)` gives you it for any schema. `info.option` says which option of a union the schema is. Overrides for an exact schema win, then functions in the order given.
+
+## Catching data leaks between tenants
+
+Give `mustNotContain` text that must never come back, like another tenant's names and ids, and a check fails if any of it turns up: in what a function returns or the message of an error it throws, or in a response's body or headers. That's for every request, good, bad, and with broken credentials, since error messages leak too. A string is matched exactly, and a regex, like `/globex/i`, as it says. Text that was in the request too doesn't count, since handing back what you were sent, like `No order 5b0e…`, gives nothing away.
+
+Random ids almost never belong to the other tenant, so the leak needs feeding. Put a second tenant in the test database, and mix its ids into id fields with `zz.mixIn`:
+
+```ts
+const other = await seedTenant('globex') // your test data
+const asAcme = createCaller({ tenant: 'acme' })
+
+test('orders.get keeps tenants apart', () =>
+  zz.trpc(asAcme.orders.get, {
+    input: GetOrder,
+    // Their ids, half the time, in any field called id
+    overrides: [zz.mixIn((schema, path) => path === 'id', other.orderIds)],
+    mustNotContain: [other.name, ...other.orderIds],
+    minSuccesses: 0, // acme finding nothing is the point
+  }))
+```
+
+```
+CheckFailure: orders.get returned text from mustNotContain: "Globex Ltd"
+
+  input            {"id":"3f9d2c1b-7a6e-4d5c-8b4a-9e8f7d6c5b4a"}
+  returned         {"tenant":"globex","customer":"Globex Ltd","total":900}
+```
+
+For an endpoint, the report says where it turned up: `found in  its x-customer header`, or `the body`. Sequences take `mustNotContain` too.
 
 ## Seeing what it sends
 
@@ -646,23 +683,24 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 
 ## Reference
 
-|                                   |                                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------------- |
-| `zz.checkRoute(handler, options)` | Check an endpoint                                                                           |
-| `zz.check(fn, options)`           | Check a function                                                                            |
-| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                     |
-| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                 |
-| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                            |
-| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                |
-| `zz.valid(schema)`                | Generates values the schema accepts                                                         |
-| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                              |
-| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says   |
-| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`       |
-| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                              |
-| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=` |
-| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`              |
-| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                              |
-| `fc`                              | fast-check                                                                                  |
+|                                   |                                                                                                     |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `zz.checkRoute(handler, options)` | Check an endpoint                                                                                   |
+| `zz.check(fn, options)`           | Check a function                                                                                    |
+| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                             |
+| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                         |
+| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                    |
+| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                        |
+| `zz.valid(schema)`                | Generates values the schema accepts                                                                 |
+| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                                      |
+| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says           |
+| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`               |
+| `zz.mixIn(schema, values)`        | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }` |
+| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                                      |
+| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`         |
+| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                      |
+| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                                      |
+| `fc`                              | fast-check                                                                                          |
 
 A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 

@@ -1,6 +1,6 @@
-import type { Arbitrary } from 'fast-check'
+import fc, { type Arbitrary } from 'fast-check'
 import type * as core from 'zod/v4/core'
-import type { Schema } from './internal.js'
+import { type Schema, ZodzillaError } from './internal.js'
 
 export interface Options {
   /** Arbitraries to use instead of generating from a schema. Build entries with override() */
@@ -39,4 +39,44 @@ export function override<S extends Schema>(schema: S, arbitrary: Arbitrary<core.
 export function override(match: Matcher, arbitrary: Arbitrary<unknown>): Override
 export function override(target: Schema | Matcher, arbitrary: Arbitrary<unknown>): Override {
   return [target, arbitrary]
+}
+
+/** Values to mix into what zodzilla makes, rather than replace it, from zz.mixIn */
+export class MixIn extends fc.Arbitrary<unknown> {
+  constructor(
+    readonly values: readonly unknown[],
+    /** How much of the time, from 0 to 1 */
+    readonly share: number,
+  ) {
+    super()
+  }
+
+  // Sampled on its own, outside an override, it's just its values
+  generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<unknown> {
+    return fc.constantFrom(...this.values).generate(mrng, biasFactor)
+  }
+
+  canShrinkWithoutContext(value: unknown): value is unknown {
+    return this.values.includes(value)
+  }
+
+  shrink(): fc.Stream<fc.Value<unknown>> {
+    return fc.Stream.nil()
+  }
+}
+
+/**
+ * Mix `values` into what zodzilla makes for `target` (a schema, or a function as for override), about half
+ * the time or `share` of it, and only where the schema accepts them: ids that exist, say, or another
+ * tenant's, while made-up ones still go too
+ */
+export function mixIn(
+  target: Schema | Matcher,
+  values: readonly unknown[],
+  { share = 0.5 }: { share?: number } = {},
+): Override {
+  if (!values.length) throw new ZodzillaError('mixIn needs at least one value to mix in')
+  if (!(share > 0 && share <= 1))
+    throw new ZodzillaError(`mixIn's share should be more than 0 and at most 1, not ${share}`)
+  return [target, new MixIn(values, share)]
 }

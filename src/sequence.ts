@@ -4,6 +4,7 @@ import { safeParse } from 'zod/v4/core'
 import { ArrayOf } from './arrays.js'
 import { type ErrorClass, allowed, isProcedure, procedureErrors, subjectOf } from './check.js'
 import { type Path, type Schema, accepts, defOf, describeSchema, formatPath, issueList, warnOnce } from './internal.js'
+import { type Sentinel, leaked, showSentinel } from './leaks.js'
 import type { MatchedSchema, Matcher, Options } from './options.js'
 import { type Sent, clip, parseJson, requestsFor } from './requests.js'
 import { type FetchHandler, type RouteOptions, sender } from './route.js'
@@ -42,7 +43,8 @@ interface Built {
   gives: (output: unknown) => unknown
 }
 
-type Result = { output: unknown } | { refused: string } | { failed: Verdict }
+/** What a call gave back, and what came back with it, to look in for leaks */
+type Result = ({ output: unknown } | { refused: string } | { failed: Verdict }) & { seen?: unknown }
 
 /** Puts ids in an input: walks it along its schema, and decides for each field that takes one */
 type Placer = (schema: Schema, value: unknown) => unknown
@@ -80,7 +82,7 @@ export function step<S extends Schema>(fn: (input: core.input<S>) => unknown, op
       try {
         output = await call(input as never)
       } catch (error) {
-        if (refusable(error)) return { refused: errorName(error) }
+        if (refusable(error)) return { refused: errorName(error), seen: error }
         return {
           failed: new Verdict(`${name} threw on valid input`, { thrown: error, thrownBy: `Thrown by ${name}` }),
         }
@@ -168,8 +170,9 @@ export function request<S extends Schema>(handler: FetchHandler, options: Reques
           ['response', clip(reply.text) || '(empty)'],
         ]
         const logged = { thrown: reply.logged, thrownBy: 'Logged while handling it' }
+        const seen = { text: reply.text, headers: reply.headers }
         if (reply.status >= 400) {
-          if (allowStatus.includes(reply.status)) return { refused: String(reply.status) }
+          if (allowStatus.includes(reply.status)) return { refused: String(reply.status), seen }
           return { failed: new Verdict(`${name} returned ${reply.status} for a valid request`, { notes, ...logged }) }
         }
         const json = parseJson(reply.text)
@@ -184,7 +187,7 @@ export function request<S extends Schema>(handler: FetchHandler, options: Reques
             }
           }
         }
-        return { output: json.ok ? json.value : undefined }
+        return { output: json.ok ? json.value : undefined, seen }
       },
       show: (input) => {
         const { url, text } = input as Sent
@@ -213,6 +216,11 @@ export interface SequenceOptions extends Options {
   maxSteps?: number
   /** What reports call the sequence. Default 'sequence' */
   name?: string
+  /**
+   * Text that must never come back from a step, like another tenant's names and ids. A string is matched
+   * exactly, and a regex as it says. Text that was in the step's input too doesn't count
+   */
+  mustNotContain?: readonly Sentinel[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
   replay?: string
   numRuns?: number
@@ -286,6 +294,23 @@ export async function sequence(options: SequenceOptions): Promise<SequenceStats>
         const placed = b.withIds(input, placer(takes, pool, picks))
         const label = `${k + 1}. ${name}`
         const result = await b.call(placed)
+        const leak =
+          'failed' in result
+            ? undefined
+            : leaked(
+                options.mustNotContain ?? [],
+                result.seen ?? ('output' in result ? result.output : undefined),
+                placed,
+              )
+        if (leak !== undefined) {
+          throw new Verdict(
+            `${name} handed back text from mustNotContain: ${showSentinel(leak)}, at step ${k + 1} of ${run.length}`,
+            {
+              notes: [...transcript, [label, b.show(placed)]],
+              kind: `${name}: leak`,
+            },
+          )
+        }
         if ('failed' in result) {
           const { message, thrown, thrownBy, notes, kind } = result.failed
           throw new Verdict(`${message}, at step ${k + 1} of ${run.length}`, {

@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import * as z from 'zod'
-import { fc, zz } from 'zodzilla'
+import { zz } from 'zodzilla'
 import { createCaller, CreateOrder, FindOrder, Order } from './src/router'
 import { handler } from './src/server'
 
@@ -12,11 +12,10 @@ test('orders.create', () => zz.trpc(caller.orders.create, { input: CreateOrder, 
 
 // Made-up ids are never real orders, so every call would end in NOT_FOUND and the code after the lookup
 // would go untested. Mix in an id that exists, and insist some calls get through
-const ids = fc.oneof(fc.constant('ord_1'), zz.valid(FindOrder.shape.id))
 test('orders.find', () =>
   zz.trpc(caller.orders.find, {
     input: FindOrder,
-    overrides: [zz.override(FindOrder.shape.id, ids)],
+    overrides: [zz.mixIn(FindOrder.shape.id, ['ord_1'])],
     minSuccesses: 10,
   }))
 
