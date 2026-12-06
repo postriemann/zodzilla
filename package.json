@@ -57,13 +57,13 @@
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
-    "bench": "tsc -p tsconfig.build.json && node bench/throughput.mjs",
-    "examples": "tsc -p tsconfig.build.json && pnpm -r run typecheck && pnpm -r run test",
-    "build": "tsc -p tsconfig.build.json",
+    "bench": "pnpm build && node bench/throughput.mjs",
+    "examples": "pnpm build && pnpm -r run typecheck && pnpm -r run test",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
     "format": "oxfmt && nixfmt flake.nix",
     "format:check": "oxfmt --check && nixfmt --check flake.nix",
     "lint": "oxlint --deny-warnings",
-    "prepack": "tsc -p tsconfig.build.json",
+    "prepack": "pnpm build",
     "test": "vitest run",
     "test:deep": "NUM_RUNS=3000 vitest run",
     "typecheck": "tsc --noEmit"
