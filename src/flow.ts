@@ -914,8 +914,94 @@ export type FlowEvent =
       replay: string
       /** What failed, simplified, as plain JSON: a flow's plan, which examples takes, or a chain's calls */
       plan?: unknown
+      /** What was thrown, as zodzilla tells errors apart: its classes down the cause chain, message and line */
+      error?: { name: string; message: string; frame?: string }
+      /** The simplified run that fails, step by step: what each sent and got back */
+      trace?: TraceStep[]
     }
   | { type: 'done'; flow: string; passed: boolean; runs: number }
+
+/** A step of a failing run, as a page draws it */
+export interface TraceStep {
+  step: number
+  endpoint: string
+  as: string
+  expect: Expectation
+  /** How its call was sorted, or that it was skipped or never ran */
+  kind: Classification['kind'] | 'skipped' | 'not-run'
+  /** What it sent and got back, as JSON. An error comes back as { error } */
+  sent?: unknown
+  got?: unknown
+  ms?: number
+  /** Why it was skipped */
+  reason?: string
+  /** Fields of what it sent that were made up, and ones that took an id from an earlier step */
+  madeUp: string[]
+  pooled?: { field: string; step: number }[]
+  /** The bad input it was sent first, with invalidAt */
+  bad?: { sent: unknown; kind?: Classification['kind']; path: string }
+  /** Whether this is the step that failed */
+  failed: boolean
+}
+
+// Big enough for any input or response worth reading in a trace
+const MAX_TRACE_JSON = 20_000
+
+/** A value as JSON a page can show: what JSON can't carry becomes text, and a huge value its start */
+function asJson(value: unknown): unknown {
+  if (value === undefined) return undefined
+  let text: string | undefined
+  try {
+    text = JSON.stringify(value, (_, inner: unknown) =>
+      typeof inner === 'bigint'
+        ? `${inner}n`
+        : inner instanceof Map
+          ? Object.fromEntries(inner)
+          : inner instanceof Set
+            ? [...inner]
+            : inner,
+    )
+  } catch {
+    return short(fc.stringify(value))
+  }
+  if (text === undefined) return short(fc.stringify(value))
+  return text.length > MAX_TRACE_JSON ? `${text.slice(0, MAX_TRACE_JSON)}…` : JSON.parse(text)
+}
+
+const thrownText = (error: unknown) =>
+  error instanceof Error ? `${errorName(error, true)}: ${error.message}` : fc.stringify(error)
+
+/** The run that failed, step by step, for a page to draw */
+function traceSteps(flow: Flow, plan: FlowPlan, records: readonly StepRecord[], failing: StepRecord): TraceStep[] {
+  const byStep = new Map(records.map((record) => [record.step, record]))
+  return plan.steps.map((planned): TraceStep => {
+    const record = byStep.get(planned.step)
+    const base = { step: planned.step, endpoint: planned.endpoint, as: planned.as, expect: planned.expect }
+    if (!record) return { ...base, kind: 'not-run', madeUp: [], failed: false }
+    const { outcome, bad } = record
+    const pooled = (record.pooled ?? []).map(({ path, step }) => ({ field: pathText(path), step }))
+    return {
+      ...base,
+      kind: record.skipped !== undefined ? 'skipped' : record.classification!.kind,
+      ...(record.input === undefined ? {} : { sent: asJson(record.input) }),
+      ...(outcome ? { got: outcome.threw ? { error: thrownText(outcome.error) } : asJson(record.output) } : {}),
+      ...(record.ms === undefined ? {} : { ms: Math.round(record.ms * 100) / 100 }),
+      ...(record.skipped === undefined ? {} : { reason: record.skipped }),
+      madeUp: record.input === undefined ? [] : madeUp(flow.steps[planned.step - 1]!.template, record.input),
+      ...(pooled.length ? { pooled } : {}),
+      ...(bad
+        ? {
+            bad: {
+              sent: asJson(bad.input),
+              ...(bad.classification ? { kind: bad.classification.kind } : {}),
+              path: pathText(bad.path),
+            },
+          }
+        : {}),
+      failed: record === failing,
+    }
+  })
+}
 
 /** Calls `listener` with each event, ignoring what it throws, so a broken view can't fail a check */
 export function emitter(listener: ((event: FlowEvent) => void) | undefined): (event: FlowEvent) => void {
@@ -1284,6 +1370,8 @@ async function checkWith(
 
   /** Counts what a step did, and throws if it failed */
   /** Throws a failure at `record`'s step, with the trace up to it, unless it's like one already found */
+  // The trace of the latest run to fail each way, which is the simplest by the time it's reported
+  const traces = new Map<string, TraceStep[]>()
   const fail = (verdict: Verdict, record: StepRecord, records: readonly StepRecord[], plan: FlowPlan, at: Failed) => {
     const full = new Verdict(
       [verdict.message, '', ...trace(flow, plan, records, record, at, actors.length > 1)].join('\n'),
@@ -1297,7 +1385,9 @@ async function checkWith(
       },
     )
     // A failure already reported doesn't end the run, so the steps after it still get checked
-    if (!found.counts('flow', full)) throw full
+    if (found.counts('flow', full)) return
+    traces.set(full.kind, traceSteps(flow, plan, records, record))
+    throw full
   }
 
   const judge = (
@@ -1401,6 +1491,8 @@ async function checkWith(
       report: message,
       replay,
       plan: JSON.parse(planToJson(input as FlowPlan, { indent: 0 })),
+      ...(group.error ? { error: group.error } : {}),
+      ...(traces.has(group.kind) ? { trace: traces.get(group.kind) } : {}),
     })
   }
   emit({ type: 'done', flow: flow.name, passed: !found.all.length, runs: ran.runs })

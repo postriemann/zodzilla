@@ -1,5 +1,5 @@
 import type { Classification } from './suite.js'
-import type { Expectation, FlowEvent } from './flow.js'
+import type { Expectation, FlowEvent, TraceStep } from './flow.js'
 
 /** Everything a view has seen, as an agent or a person reading a file would want it */
 export interface ViewExport {
@@ -21,7 +21,16 @@ export interface CheckSummary {
   /** Calls made while simplifying a failure, which aren't counted with the rest */
   simplifyingTries: number
   steps: StepSummary[]
-  failures: { step: number; headline: string; report: string; replay: string; plan?: unknown }[]
+  failures: {
+    step: number
+    headline: string
+    report: string
+    replay: string
+    plan?: unknown
+    error?: { name: string; message: string; frame?: string }
+    /** The simplified run that fails, step by step, with what each step sent and got back */
+    trace?: TraceStep[]
+  }[]
 }
 
 export interface StepSummary {
@@ -50,7 +59,8 @@ const ABOUT =
   'they were sorted: success, denied, not-found, invalid, refused, crash, or skipped when an earlier step ' +
   "didn't produce what it needed. Calls made while simplifying a failure are counted in simplifyingTries " +
   'instead. For each failure, report is the full report: a trace of the steps, the failing one marked with ✗, ' +
-  'and what was thrown, with its causes. replay reruns just that failure: pass it as the replay option of the ' +
+  'and what was thrown, with its causes, and trace has the same run as data: what each step sent and got ' +
+  'back. replay reruns just that failure: pass it as the replay option of the ' +
   'same check, or set ZODZILLA_REPLAY to "<check name>=<replay>". plan is the simplified run that fails, which ' +
   'zz.checkFlow takes in its examples option, to keep it as a regression test once fixed.'
 
@@ -135,6 +145,8 @@ export class Summary {
           report: event.report,
           replay: event.replay,
           ...(event.plan === undefined ? {} : { plan: event.plan }),
+          ...(event.error === undefined ? {} : { error: event.error }),
+          ...(event.trace === undefined ? {} : { trace: event.trace }),
         })
         return
       case 'done':

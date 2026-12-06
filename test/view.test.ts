@@ -85,6 +85,35 @@ describe('onEvent', () => {
     expect(full.report).toMatch(/^notes step 2 \(notes\.get\) crashed on valid input\n\n.*✗ 2\. notes\.get/s)
     expect(full.replay).toMatch(/^flow:/)
     expect(full.plan).toMatchObject({ format: 'zodzilla-flow-plan', flow: 'notes' })
+    // The simplified run that fails, step by step, as data a page can draw: what each step sent and got back
+    const { trace, error } = failure as Extract<zz.FlowEvent, { type: 'failure' }>
+    expect(error).toMatchObject({ name: 'TypeError', message: 'planted' })
+    expect(trace).toEqual([
+      {
+        step: 1,
+        endpoint: 'notes.create',
+        as: 'anyone',
+        expect: 'any',
+        kind: 'success',
+        sent: { name: '' },
+        got: { id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+        ms: expect.any(Number),
+        madeUp: ['name'],
+        failed: false,
+      },
+      {
+        step: 2,
+        endpoint: 'notes.get',
+        as: 'anyone',
+        expect: 'success',
+        kind: 'crash',
+        sent: { id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+        got: { error: 'TypeError: planted' },
+        ms: expect.any(Number),
+        madeUp: [],
+        failed: true,
+      },
+    ])
     expect(seen.at(-1)).toMatchObject({ type: 'done', passed: false })
   })
 
@@ -296,7 +325,9 @@ describe('exporting results as JSON', () => {
       report: expect.stringContaining('Thrown by notes.get'),
       replay: expect.stringMatching(/^flow:/),
       plan: { format: 'zodzilla-flow-plan' },
+      error: { name: 'TypeError' },
     })
+    expect(check.failures[0].trace.map((t: { kind: string }) => t.kind)).toEqual(['success', 'crash'])
   })
 
   test('gives one check, by name', async () => {

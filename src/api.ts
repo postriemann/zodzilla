@@ -75,5 +75,6 @@ export {
   runPlan,
   type StepRecord,
   type StepStats,
+  type TraceStep,
   type TypedEndpoint,
 } from './flow.js'
