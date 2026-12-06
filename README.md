@@ -903,6 +903,17 @@ const records = await zz.runPlan(plan, async (step, input) => {
 
 `zz.planFlow` gives plans as a fast-check arbitrary, and the same seed always gives the same plans. A field that may take an id from the pool is written as `{ "$pool": { "pick": 734, "kind": "project", "otherwise": "…" } }`, and with `invalidAt`, a step has its bad input in `bad`. `zz.runPlan` runs one with your own `execute(step, input, which)`, where `which` is `'good'`, or `'bad'` for bad input, filling in references and draws from the pool from earlier steps, and resolves to a record of each step: what it sent, how it was sorted (by `zz.classify`, or your own `classify: (outcome, step) => …`), what it gave back, and how long it took in `ms`, or why it was skipped. Run the same plan against two builds and compare the records. `zz.planToJson` and `zz.planFromJson` write and read plans as JSON, keeping the dates, BigInts, maps, sets and `undefined` that JSON can't carry on its own.
 
+### Setting flows up with an agent
+
+zodzilla comes with a skill for coding agents like Claude Code, in `skills/zodzilla-flows/SKILL.md`. It walks an agent through setting flows up for your app: finding its endpoints and who calls them, running chains, writing the journeys that matter as flows, and reading what they find, without pointing anything at real data or changing what a step expects to make it pass. To use it with Claude Code, copy it into your project:
+
+```sh
+mkdir -p .claude/skills
+cp -r node_modules/zodzilla/skills/zodzilla-flows .claude/skills/
+```
+
+Then ask, say, "set up zodzilla flows for the projects API". Other agents can read the same file as a guide.
+
 ### Limits
 
 - Steps run one at a time, in the order they're written. Flows don't try other orders, or calls at the same time, so they won't find a race.
