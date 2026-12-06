@@ -1,6 +1,6 @@
 {
   "name": "zodzilla",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "API fuzz testing with Zod: finds the requests that break your endpoints",
   "keywords": [
     "api",
