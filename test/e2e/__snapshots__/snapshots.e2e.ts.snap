@@ -359,15 +359,14 @@ exports[`the page, page by page > the endpoints, with what each takes and makes 
     - button "Not run 3"
   - table:
     - rowgroup:
-      - row "Select every endpoint shown Endpoint Kind Input Takes Makes Status Calls p95 ms":
+      - row "Select every endpoint shown Status Endpoint Kind Input Ids it takes → makes Calls p95 ms":
         - columnheader "Select every endpoint shown":
           - checkbox "Select every endpoint shown"
+        - columnheader "Status"
         - columnheader "Endpoint"
         - columnheader "Kind"
         - columnheader "Input"
-        - columnheader "Takes"
-        - columnheader "Makes"
-        - columnheader "Status"
+        - columnheader "Ids it takes → makes"
         - columnheader "Calls"
         - columnheader "p95 ms"
     - rowgroup:
@@ -375,52 +374,48 @@ exports[`the page, page by page > the endpoints, with what each takes and makes 
         - cell "Select every endpoint in items":
           - checkbox "Select every endpoint in items"
         - cell "items 3"
-      - row "Select items.create items.create write name – item NOT RUN – –":
+      - row "Select items.create NOT RUN items.create write name item – –":
         - cell "Select items.create":
           - checkbox "Select items.create"
+        - cell "NOT RUN"
         - cell "items.create"
         - cell "write"
         - cell "name"
-        - cell "–"
         - cell "item"
-        - cell "NOT RUN"
         - cell "–"
         - cell "–"
-      - row "Select items.get items.get write id item – PASSED 3 5.0":
+      - row "Select items.get PASSED items.get write id item 3 5.0":
         - cell "Select items.get":
           - checkbox "Select items.get"
+        - cell "PASSED"
         - cell "items.get"
         - cell "write"
         - cell "id"
         - cell "item"
-        - cell "–"
-        - cell "PASSED"
         - cell "3"
         - cell "5.0"
-      - row "Select items.update items.update write id, name item – NOT RUN – –":
+      - row "Select items.update NOT RUN items.update write id, name item – –":
         - cell "Select items.update":
           - checkbox "Select items.update"
+        - cell "NOT RUN"
         - cell "items.update"
         - cell "write"
         - cell "id, name"
         - cell "item"
-        - cell "–"
-        - cell "NOT RUN"
         - cell "–"
         - cell "–"
       - row "Select every endpoint in users users 1":
         - cell "Select every endpoint in users":
           - checkbox "Select every endpoint in users"
         - cell "users 1"
-      - row "Select users.list users.list write – – user NOT RUN – –":
+      - row "Select users.list NOT RUN users.list write – user – –":
         - cell "Select users.list":
           - checkbox "Select users.list"
+        - cell "NOT RUN"
         - cell "users.list"
         - cell "write"
         - cell "–"
-        - cell "–"
         - cell "user"
-        - cell "NOT RUN"
         - cell "–"
         - cell "–""
 `;

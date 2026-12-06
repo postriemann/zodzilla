@@ -339,9 +339,13 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
 .listbar .input { width: 320px; max-width: 100%; font-size: 12px; padding: 5px 8px; }
 .listbar .chips { padding: 0; }
 .table th.pick, .table td.pick { width: 30px; padding-right: 0; }
+.card.wide { overflow-x: auto; }
 .table tbody tr.grouprow { cursor: default; }
 .table tbody tr.grouprow td, .table tbody tr.grouprow:hover td { background: var(--panel-2); font-size: 11.5px; padding-top: 5px; padding-bottom: 5px; }
-.table td.ins { color: var(--text-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.table td.ins { color: var(--text-2); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+#endpoint-table td.name { max-width: 300px; }
+#endpoint-table td.ids { white-space: normal; max-width: 300px; line-height: 1.9; }
+.table th.num, .table td.num { text-align: right; }
 .table.plain tbody tr { cursor: default; }
 .table.plain tbody tr:hover td { background: none; }
 .faint { color: var(--faint); }
@@ -1101,7 +1105,9 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     every.checked = shown.length > 0 && shown.every(function (e) { return selected[e.name] })
     every.onclick = function () { shown.forEach(function (e) { selected[e.name] = every.checked }); keep(); sideDirty = true; schedule() }
     head.appendChild(add(el('th', { class: 'pick' }), every))
-    ;['Endpoint', 'Kind', 'Input', 'Takes', 'Makes', 'Status', 'Calls', 'p95 ms'].forEach(function (h) { head.appendChild(el('th', {}, h)) })
+    // Calls and times only once there are some
+    var ran = all.some(function (e) { return lastResult(e.name) })
+    ;['Status', 'Endpoint', 'Kind', 'Input', 'Ids it takes → makes'].concat(ran ? ['Calls', 'p95 ms'] : []).forEach(function (h) { head.appendChild(el('th', /^(Calls|p95)/.test(h) ? { class: 'num' } : {}, h)) })
     table.appendChild(add(el('thead'), head))
     var body = el('tbody')
     var byGroup = {}
@@ -1113,32 +1119,36 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       box.onclick = function () { members.forEach(function (e) { selected[e.name] = box.checked }); keep(); sideDirty = true; schedule() }
       var failed = members.filter(function (e) { return statusOf(e.name) === 'failed' }).length
       body.appendChild(add(el('tr', { class: 'grouprow' }), add(el('td', { class: 'pick' }), box),
-        add(el('td', { colspan: '8' }), el('b', {}, name), el('span', { class: 'muted' }, ' ' + members.length), failed ? el('span', { class: 'bad' }, ' · ' + failed + ' failed') : null)))
-      members.forEach(function (e) { body.appendChild(endpointRow(e, name)) })
+        add(el('td', { colspan: ran ? '7' : '5' }), el('b', {}, name), el('span', { class: 'muted' }, ' ' + members.length), failed ? el('span', { class: 'bad' }, ' · ' + failed + ' failed') : null)))
+      members.forEach(function (e) { body.appendChild(endpointRow(e, name, ran)) })
     })
     table.appendChild(body)
-    page.appendChild(add(el('div', { class: 'card' }), table))
+    page.appendChild(add(el('div', { class: 'card wide' }), table))
     if (!shown.length) {
       var clear = el('button', { class: 'link', type: 'button' }, 'Show them all')
       clear.onclick = function () { listFilter.endpoints = ''; listFilter.kind = 'all'; listFilter.status = 'all'; schedule() }
       page.appendChild(add(el('p', { class: 'empty-note' }), document.createTextNode(all.length ? 'No endpoint matches. ' : 'The view wasn’t given any endpoints. '), all.length ? clear : null))
     }
   }
-  function endpointRow(e, group) {
+  function endpointRow(e, group, ran) {
     var r = lastResult(e.name), status = statusOf(e.name)
     var tr = el('tr', { class: 'ep', tabindex: '0' })
     var short = e.name.indexOf(group + '.') === 0 ? e.name.slice(group.length + 1) : null
     var name = short ? add(el('td', { class: 'name' }), el('span', { class: 'faint' }, group + '.'), document.createTextNode(short)) : el('td', { class: 'name' }, e.name)
     var fields = el('td', { class: 'ins', title: e.fields.map(function (f) { return f.name + (f.optional ? '?' : '') + ': ' + f.type }).join('\\n') },
       e.fields.length ? e.fields.slice(0, 3).map(function (f) { return f.name + (f.optional ? '?' : '') }).join(', ') + (e.fields.length > 3 ? ' +' + (e.fields.length - 3) : '') : '–')
-    var chips = function (kinds, cls, why) {
-      return kinds.length ? add.apply(null, [el('td')].concat(kinds.map(function (k) { return el('span', { class: 'idchip ' + cls, title: why(k) }, k.kind || k) }))) : el('td', { class: 'faint' }, '–')
+    // The ids it takes, then those it makes: each kind once, the first few as chips and the rest counted
+    var chips = function (cell, kinds, cls, most) {
+      var unique = kinds.filter(function (k, i) { return kinds.indexOf(k) === i })
+      unique.slice(0, most).forEach(function (k) { cell.appendChild(el('span', { class: 'idchip ' + cls }, k)) })
+      if (unique.length > most) cell.appendChild(el('span', { class: 'faint', style: 'margin-right:6px' }, '+' + (unique.length - most)))
     }
-    add(tr, add(el('td', { class: 'pick' }), pickBox(e.name)), name, el('td', { class: 'muted' }, e.kind), fields,
-      chips(e.takes, 'takes', function (t) { return t.field + ' takes the id of a ' + t.kind }),
-      chips(e.makes, 'makes', function (k) { return 'Makes a ' + k + ' that other endpoints take' }),
-      add(el('td'), statusPill(status === 'not-run' ? 'idle' : status)),
-      el('td', {}, r ? num(r.totals.calls) : '–'), el('td', {}, r ? ms(r.p95) : '–'))
+    var ids = el('td', { class: 'ids', title: e.takes.map(function (t) { return 'takes ' + t.field + ', the id of a ' + t.kind }).concat(e.makes.map(function (k) { return 'makes a ' + k }), []).join('\\n') })
+    chips(ids, e.takes.map(function (t) { return t.kind }), 'takes', 3)
+    if (e.makes.length) { if (e.takes.length) ids.appendChild(el('span', { class: 'faint', style: 'margin-right:4px' }, '→')); chips(ids, e.makes, 'makes', 2) }
+    if (!e.takes.length && !e.makes.length) add(ids, el('span', { class: 'faint' }, '–'))
+    add(tr, add(el('td', { class: 'pick' }), pickBox(e.name)), add(el('td'), statusPill(status === 'not-run' ? 'idle' : status)), name, el('td', { class: 'muted' }, e.kind), fields, ids,
+      ran ? el('td', { class: 'num' }, r ? num(r.totals.calls) : '–') : null, ran ? el('td', { class: 'num' }, r ? ms(r.p95) : '–') : null)
     tr.onclick = function () { go('check', e.name) }
     tr.onkeydown = function (ev) { if (ev.key === 'Enter' && ev.target === tr) tr.onclick() }
     return tr
@@ -1276,7 +1286,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var takes = add(el('div', { class: 'isec' }), el('h4', {}, 'Takes'))
     if (!e.takes.length) takes.appendChild(el('div', { class: 'muted' }, 'No ids, so it runs as well on its own as anywhere.'))
     e.takes.forEach(function (t) {
-      var makers = catalog.endpoints.filter(function (x) { return x.makes.indexOf(t.kind) !== -1 }).map(function (x) { return x.name })
+      var makers = makersOf(t.kind).filter(function (x) { return x.name !== e.name }).map(function (x) { return x.name })
       takes.appendChild(add(el('div', { class: 'linkline' }), add(el('div'), el('span', { class: 'mono' }, t.field), document.createTextNode(', the id of a '), el('span', { class: 'idchip takes' }, t.kind)),
         add(el('div', { class: 'muted' }), document.createTextNode('made by '), links(makers))))
     })
@@ -1290,30 +1300,54 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     return add(box, takes, makes)
   }
 
-  // The endpoint most likely to make a kind of id: one that writes, named like it makes things, and needs the fewest ids itself
-  function makerOf(kind, not) {
-    var score = function (e) { return (e.kind === 'write' ? 0 : 4) + (/create|insert|add|new|make|post/i.test(e.name) ? 0 : 2) + e.takes.length }
-    return catalog.endpoints.filter(function (e) { return e.name !== not && e.makes.indexOf(kind) !== -1 })
-      .sort(function (a, b) { return score(a) - score(b) || a.name.localeCompare(b.name) })[0]
+  // How likely a call is to make something new, by the verb its name starts with: lower is likelier
+  function verbScore(name) {
+    var last = name.split(/[./ ]/).pop()
+    if (/^(create|insert|add|new|make|post|register|invite|upload|start|open|generate)/i.test(last)) return 0
+    if (/^(upsert|save|put|set|copy|duplicate|import)/i.test(last)) return 2
+    if (/^(delete|remove|archive|revoke|unlink|unshare|leave|cancel|reset|clear|disable|deactivate)/i.test(last)) return 9
+    if (/^(get|list|count|find|search|read|fetch|load|check|has|is|can)/i.test(last)) return 5
+    return 3
   }
-  // A flow that reaches the given endpoints: before each, steps that make the ids it takes that no earlier step made
+  function flat(text) { return text.toLowerCase().replace(/[^a-z0-9]/g, '') }
+  // The ids an endpoint can't do without: those its input requires
+  function needs(e) {
+    return e.takes.filter(function (t) { var field = e.fields.filter(function (f) { return f.name === t.field })[0]; return !field || !field.optional })
+  }
+  // Endpoints that make a kind of id: ones that give it without taking it, and ones about it named like they
+  // create it, which may take the new one's id from the caller
+  function makersOf(kind) {
+    return catalog.endpoints.filter(function (e) { return e.makes.indexOf(kind) !== -1 || (e.resource === kind && verbScore(e.name) === 0) })
+  }
+  // The likeliest of them: named like it creates things, a write, about that kind, and needing the fewest other ids
+  function makerOf(kind, not) {
+    var score = function (e) {
+      return verbScore(e.name) + (e.kind === 'write' ? 0 : 2) + (flat(e.name.split('.').pop()).indexOf(flat(kind)) !== -1 ? 0 : 2) + (e.resource === kind ? 0 : 1)
+        + needs(e).filter(function (t) { return t.kind !== kind }).length
+    }
+    return makersOf(kind).filter(function (e) { return e.name !== not }).sort(function (a, b) { return score(a) - score(b) || a.name.localeCompare(b.name) })[0]
+  }
+  // A flow that reaches the given endpoints: before each, steps that make the ids it needs that no earlier step made
   function flowFrom(names) {
     draft = { original: null, spec: { name: uniqueFlowName(names.length === 1 ? 'reach ' + names[0] : 'reach ' + names.length + ' endpoints'), steps: [] }, errors: '' }
-    var made = function (kind) { return draft.spec.steps.some(function (s) { return endpointInfo(s.endpoint).makes.indexOf(kind) !== -1 }) }
+    var made = function (kind) { var makers = makersOf(kind); return draft.spec.steps.some(function (s) { return makers.some(function (e) { return e.name === s.endpoint }) }) }
     var visiting = {}
-    var reach = function (name, depth) {
+    var reach = function (name, depth, making) {
       var info = endpointInfo(name)
       if (!info || visiting[name]) return
       visiting[name] = true
-      info.takes.forEach(function (t) {
-        var maker = depth < 4 && !made(t.kind) && makerOf(t.kind, name)
-        if (maker) reach(maker.name, depth + 1)
+      needs(info).forEach(function (t) {
+        var maker = t.kind !== making && depth < 4 && !made(t.kind) && makerOf(t.kind, name)
+        if (maker) reach(maker.name, depth + 1, t.kind)
       })
       visiting[name] = false
       if (depth > 0 && draft.spec.steps.some(function (s) { return s.endpoint === name })) return
-      draft.spec.steps.push({ endpoint: name, as: catalog.actors[0], expect: 'any', input: defaultsFor(draft.spec.steps.length, name) })
+      var input = defaultsFor(draft.spec.steps.length, name)
+      // A step there to make something gives it a new id, when it takes one
+      info.takes.forEach(function (t) { if (t.kind === making) delete input[t.field] })
+      draft.spec.steps.push({ endpoint: name, as: catalog.actors[0], expect: 'any', input: input })
     }
-    names.forEach(function (name) { reach(name, 0) })
+    names.forEach(function (name) { reach(name, 0, null) })
     pageName = 'edit'
     editorDirty = true
     cursor = -1
