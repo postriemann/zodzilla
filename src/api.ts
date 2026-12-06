@@ -46,3 +46,25 @@ export {
 export { idLike, type Isolation } from './isolation.js'
 export { OfflineError } from './offline.js'
 export { idsOf, type Links } from './links.js'
+export {
+  checkFlow,
+  endpoint,
+  type Expectation,
+  type Flow,
+  type FlowBuilder,
+  type FlowOptions,
+  type FlowPlan,
+  type FlowStats,
+  type FlowStep,
+  type FlowStepOptions,
+  Gen,
+  gen,
+  type Given,
+  flow,
+  type PlannedStep,
+  type PlanRef,
+  type Ref,
+  type StepRecord,
+  type StepStats,
+  type TypedEndpoint,
+} from './flow.js'

@@ -539,7 +539,7 @@ async function isolate(
 }
 
 /** What a call did, with a response's body read, for reports */
-interface Called {
+export interface Called {
   outcome: Outcome
   classification: Classification
   /** The body of a response the call returned */
@@ -550,7 +550,7 @@ interface Called {
   reached: string[]
 }
 
-async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef, guard?: Offline): Promise<Called> {
+export async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef, guard?: Offline): Promise<Called> {
   let outcome: Outcome
   guard?.take()
   try {
@@ -569,7 +569,7 @@ async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef, guard
 }
 
 /** What a call returned: a response's body as JSON, if it is, or the value itself */
-function outputOf({ outcome, text }: Called): unknown {
+export function outputOf({ outcome, text }: Called): unknown {
   if (outcome.threw) return undefined
   if (text === undefined) return outcome.value
   const json = parseJson(text)
@@ -581,7 +581,7 @@ const cameBack = ({ outcome, text, headers }: Called) =>
   outcome.threw ? outcome.error : text !== undefined ? { text, headers } : outcome.value
 
 /** What a call gave back, as notes for a report */
-function gaveBack({ outcome, text }: Called): Note[] {
+export function gaveBack({ outcome, text }: Called): Note[] {
   if (outcome.threw) return []
   if (text !== undefined) {
     return [
@@ -592,15 +592,22 @@ function gaveBack({ outcome, text }: Called): Note[] {
   return [['returned', clip(fc.stringify(outcome.value))]]
 }
 
-const describeClass = (c: Classification) => (c.kind === 'refused' ? `refused (${c.code})` : c.kind)
+export const describeClass = (c: Classification) => (c.kind === 'refused' ? `refused (${c.code})` : c.kind)
 
-function tallyOutcome(counts: OutcomeCounts, c: Classification) {
+export function tallyOutcome(counts: OutcomeCounts, c: Classification) {
   if (c.kind === 'refused') counts.refused[c.code] = (counts.refused[c.code] ?? 0) + 1
   else if (c.kind === 'not-found') counts.notFound++
   else counts[c.kind]++
 }
 
-const newCounts = (): OutcomeCounts => ({ success: 0, denied: 0, notFound: 0, invalid: 0, refused: {}, crash: 0 })
+export const newCounts = (): OutcomeCounts => ({
+  success: 0,
+  denied: 0,
+  notFound: 0,
+  invalid: 0,
+  refused: {},
+  crash: 0,
+})
 
 /**
  * Good inputs for an endpoint, kept to those that still fit its schema once they reach it, if it says how

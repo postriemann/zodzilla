@@ -1,0 +1,744 @@
+import fc from 'fast-check'
+import type * as core from 'zod/v4/core'
+import { safeParse } from 'zod/v4/core'
+import type { Outcome } from './check.js'
+import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
+import { Offline } from './offline.js'
+import type { Options } from './options.js'
+import { clip } from './requests.js'
+import {
+  type Note,
+  type Settings,
+  Failures,
+  frames,
+  fromEnvironment,
+  maxFailuresFrom,
+  runPass,
+  Verdict,
+} from './runner.js'
+import {
+  type ActorRef,
+  type Called,
+  type Classification,
+  type Endpoint,
+  type OutcomeCounts,
+  callAs,
+  describeClass,
+  gaveBack,
+  newCounts,
+  outputOf,
+  tallyOutcome,
+} from './suite.js'
+import { valid } from './valid.js'
+
+/** How a step's call must classify. 'any', the default, checks only that it doesn't crash */
+export type Expectation = 'success' | 'denied' | 'not-found' | 'invalid' | 'any'
+
+const EXPECTATIONS: readonly Expectation[] = ['success', 'denied', 'not-found', 'invalid', 'any']
+
+export interface FlowStepOptions {
+  /** Which of the actors the call is made as. Default: the first */
+  as?: string
+  /** How the call must classify. Default 'any': anything but a crash */
+  expect?: Expectation
+}
+
+declare const OUTPUT: unique symbol
+declare const REF_TYPE: unique symbol
+
+/** An endpoint that knows the types of its input and what it returns, as zz.endpoint makes */
+export type TypedEndpoint<S extends Schema = Schema, O = unknown> = Endpoint & {
+  input: S
+  /** For types only: what call returns */
+  readonly [OUTPUT]?: O
+}
+
+/** Makes an endpoint, for flows and suites: a name for reports, a schema for its input, and how to call it */
+export function endpoint<S extends Schema, O>(
+  name: string,
+  input: S,
+  call: (input: core.input<S>, actor: ActorRef) => O,
+  more: Omit<Partial<Endpoint>, 'name' | 'input' | 'call'> = {},
+): TypedEndpoint<S, O> {
+  if (typeof name !== 'string' || !name) throw new ZodzillaError('zz.endpoint needs a name, like "projects.create"')
+  if (typeof (input as { _zod?: unknown } | undefined)?._zod !== 'object') {
+    throw new ZodzillaError(`zz.endpoint('${name}') needs a Zod schema for its input`)
+  }
+  if (typeof call !== 'function') throw new ZodzillaError(`zz.endpoint('${name}') needs a function to call`)
+  return { ...more, name, input, call: call as Endpoint['call'] }
+}
+
+/** A field of what a step returns, as a reference: the field's type, marked as one */
+interface RefTo<T> {
+  readonly [REF_TYPE]: T
+}
+
+// Every key of every member of a union, and what each member has there
+type KeysOf<T> = T extends unknown ? keyof T : never
+type At<T, K extends PropertyKey> = T extends unknown ? (K extends keyof T ? T[K] : never) : never
+
+/**
+ * A reference to what an earlier step returned, or a field of it, filled in when the flow runs. Typed from what
+ * zz.endpoint's call returns, as far as objects go: inside an array, or for an endpoint that doesn't say, it's
+ * untyped
+ */
+export type Ref<T = unknown> = unknown extends T
+  ? // oxlint-disable-next-line no-explicit-any
+    any
+  : [T] extends [Response | readonly unknown[]]
+    ? // oxlint-disable-next-line no-explicit-any
+      any
+    : [T] extends [object]
+      ? { readonly [K in KeysOf<T>]-?: Ref<NonNullable<At<T, K>>> } & RefTo<T>
+      : RefTo<T>
+
+/** Part of a step's input: any field can be left out, given as it is, a reference, or zz.gen(arbitrary) */
+export type Given<T> = unknown extends T
+  ? // oxlint-disable-next-line no-explicit-any
+    any
+  : GivenValue<T>
+
+type GivenValue<T> =
+  | T
+  | RefTo<T>
+  | Gen<T>
+  | ([T] extends [readonly unknown[]]
+      ? never
+      : [T] extends [object]
+        ? { readonly [K in KeysOf<T>]?: GivenValue<At<T, K>> }
+        : never)
+
+/** A field made by a fast-check arbitrary, from zz.gen */
+export class Gen<T> {
+  constructor(readonly arbitrary: fc.Arbitrary<T>) {}
+}
+
+/** Makes a field of a step's input with `arbitrary`, rather than from the endpoint's schema */
+export function gen<T>(arbitrary: fc.Arbitrary<T>): Gen<T> {
+  if (typeof (arbitrary as { generate?: unknown } | undefined)?.generate !== 'function') {
+    throw new ZodzillaError('zz.gen needs a fast-check arbitrary, like zz.gen(fc.constantFrom("a4", "letter"))')
+  }
+  return new Gen(arbitrary)
+}
+
+/** Defines steps, inside zz.flow */
+export interface FlowBuilder {
+  /**
+   * Adds a call to `endpoint` with input made from its schema, except where `given` fixes it, and returns a
+   * reference to what it returns, for later steps' input
+   */
+  step<S extends Schema, O>(
+    endpoint: TypedEndpoint<S, O>,
+    given?: Given<core.input<S>>,
+    options?: FlowStepOptions,
+  ): Ref<NonNullable<Awaited<O>>>
+}
+
+/** A journey through an app: steps, each a call to an endpoint, where later ones can use what earlier ones gave */
+export interface Flow {
+  readonly name: string
+  readonly steps: readonly FlowStep[]
+}
+
+/** A step, as a flow keeps it */
+export interface FlowStep {
+  readonly endpoint: Endpoint
+  /** Its input as the flow gives it, with references and generated fields picked out */
+  readonly template: Template
+  readonly gens: readonly Gen<unknown>[]
+  readonly as: string | undefined
+  readonly expect: Expectation
+}
+
+/** What a reference stands for: a step, by its index in the flow, and a path in what it returns */
+class RefTarget {
+  constructor(
+    readonly flow: object,
+    readonly step: number,
+    readonly path: readonly (string | number)[],
+  ) {}
+}
+
+const REF = Symbol('zodzilla.ref')
+
+function makeRef(target: RefTarget): unknown {
+  return new Proxy(target, {
+    get(at, key) {
+      if (key === REF) return at
+      if (key === Symbol.toPrimitive) {
+        return () => {
+          throw new ZodzillaError(
+            "A step's output isn't known until the flow runs, so a reference to it can't be made into text or a " +
+              'number. Pass it as a field of its own, like { projectId: project.id }',
+          )
+        }
+      }
+      // Not a promise, so `await` leaves it alone
+      if (typeof key === 'symbol' || key === 'then') return undefined
+      return makeRef(new RefTarget(at.flow, at.step, [...at.path, /^(0|[1-9]\d*)$/.test(key) ? Number(key) : key]))
+    },
+    set() {
+      throw new ZodzillaError("A reference can't be changed: it stands for what a step will return")
+    },
+  })
+}
+
+function refOf(value: unknown): RefTarget | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const target = (value as { [REF]?: unknown })[REF]
+  return target instanceof RefTarget ? target : undefined
+}
+
+/**
+ * A step's input as the flow gives it: plain objects merge into what's generated, field by field, and anything
+ * else replaces it
+ */
+type Template =
+  | { kind: 'none' }
+  | { kind: 'object'; fields: [string, Template][] }
+  | { kind: 'array'; items: Template[] }
+  | { kind: 'value'; value: unknown }
+  | { kind: 'ref'; ref: RefTarget }
+  | { kind: 'gen'; index: number }
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/**
+ * Defines a flow. `define` runs once, now, and calls `step` for each call in the journey, in order. A step's
+ * reference can only point back, to one defined before it, so steps run in the order they're defined
+ */
+export function flow(name: string, define: (builder: FlowBuilder) => void): Flow {
+  if (typeof name !== 'string' || !name) throw new ZodzillaError('zz.flow needs a name, like "share a document"')
+  if (typeof define !== 'function')
+    throw new ZodzillaError(`zz.flow('${name}') needs a function that defines its steps`)
+  const token = {}
+  const steps: FlowStep[] = []
+  let open = true
+  const step = (endpoint: Endpoint, given?: unknown, options: FlowStepOptions = {}): unknown => {
+    const n = steps.length + 1
+    if (!open) {
+      throw new ZodzillaError(
+        `step() was called after zz.flow('${name}')'s function returned. Define every step inside it`,
+      )
+    }
+    if (typeof endpoint?.call !== 'function' || typeof endpoint.input !== 'object') {
+      throw new ZodzillaError(
+        `${name}: step ${n} needs an endpoint, { name, input, call }, as zz.endpoint makes, as its first argument`,
+      )
+    }
+    const label = `step ${n} (${endpoint.name})`
+    const expect = options.expect ?? 'any'
+    if (!EXPECTATIONS.includes(expect)) {
+      throw new ZodzillaError(
+        `${name}: ${label} expects '${String(expect)}', which should be one of ${EXPECTATIONS.map((e) => `'${e}'`).join(', ')}`,
+      )
+    }
+    if (options.as !== undefined && typeof options.as !== 'string') {
+      throw new ZodzillaError(`${name}: ${label} should name an actor with as, like as: 'admin'`)
+    }
+    const gens: Gen<unknown>[] = []
+    const template =
+      given === undefined ? { kind: 'none' as const } : templateOf(given, token, `${name}: ${label}`, gens)
+    steps.push({ endpoint, template, gens, as: options.as, expect })
+    return makeRef(new RefTarget(token, steps.length - 1, []))
+  }
+  const returned: unknown = define({ step } as FlowBuilder)
+  open = false
+  if (typeof (returned as { then?: unknown } | undefined)?.then === 'function') {
+    throw new ZodzillaError(
+      `zz.flow('${name}')'s function should only define steps, so it can't be async: steps run when the flow is checked`,
+    )
+  }
+  if (!steps.length) throw new ZodzillaError(`zz.flow('${name}') has no steps: call step() inside its function`)
+  return { name, steps }
+}
+
+function templateOf(value: unknown, flowToken: object, where: string, gens: Gen<unknown>[]): Template {
+  const ref = refOf(value)
+  if (ref) {
+    if (ref.flow !== flowToken) throw new ZodzillaError(`${where} refers to a step of another flow`)
+    return { kind: 'ref', ref }
+  }
+  if (value instanceof Gen) {
+    gens.push(value)
+    return { kind: 'gen', index: gens.length - 1 }
+  }
+  if (Array.isArray(value))
+    return { kind: 'array', items: value.map((item) => templateOf(item, flowToken, where, gens)) }
+  if (isPlainObject(value)) {
+    return {
+      kind: 'object',
+      fields: Object.entries(value).map(([key, field]) => [key, templateOf(field, flowToken, where, gens)]),
+    }
+  }
+  return { kind: 'value', value }
+}
+
+/** Stands for a field that isn't there, in a merged input */
+const ABSENT = Symbol('absent')
+
+/**
+ * A step's input: `base`, made from the schema, with the template's fields over it, the generated ones from
+ * `made`, and each reference as `ref` gives it, from the reference and what `base` has there
+ */
+function fill(
+  template: Template,
+  base: unknown,
+  made: readonly unknown[],
+  ref: (target: RefTarget, there: unknown) => unknown,
+): unknown {
+  switch (template.kind) {
+    case 'none':
+      return base
+    case 'value':
+      return template.value
+    case 'gen':
+      return made[template.index]
+    case 'ref':
+      return ref(template.ref, base)
+    case 'array':
+      return template.items.map((item, i) => {
+        const value = fill(item, Array.isArray(base) && i in base ? base[i] : ABSENT, made, ref)
+        return value === ABSENT ? undefined : value
+      })
+    case 'object': {
+      const object = typeof base === 'object' && base !== null && !Array.isArray(base)
+      const out: Record<string, unknown> = object ? { ...(base as Record<string, unknown>) } : {}
+      for (const [key, field] of template.fields) {
+        const there = object && Object.hasOwn(base as object, key) ? (base as Record<string, unknown>)[key] : ABSENT
+        const value = fill(field, there, made, ref)
+        if (value === ABSENT) delete out[key]
+        else Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true })
+      }
+      return out
+    }
+  }
+}
+
+/** Why `value` doesn't fit what `endpoint` takes, or undefined if it does */
+function misfit(endpoint: Endpoint, value: unknown): string | undefined {
+  const parsed = safeParse(endpoint.input, value)
+  if (!parsed.success) return issueList(parsed.error.issues)
+  if (!endpoint.received) return undefined
+  try {
+    const arrived = safeParse(endpoint.input, endpoint.received(value))
+    return arrived.success ? undefined : `once received, ${issueList(arrived.error.issues)}`
+  } catch (error) {
+    return `it can't be sent: ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
+const fits = (endpoint: Endpoint, value: unknown) =>
+  accepts(endpoint.input, value) && (!endpoint.received || misfit(endpoint, value) === undefined)
+
+/** A plan's way of writing a reference, so the plan stays plain data */
+export interface PlanRef {
+  $ref: { step: number; path: (string | number)[] }
+}
+
+const asPlanRef = (target: RefTarget): PlanRef => ({ $ref: { step: target.step + 1, path: [...target.path] } })
+
+function planRefOf(value: unknown): PlanRef['$ref'] | undefined {
+  if (!isPlainObject(value) || !Object.hasOwn(value, '$ref') || Object.keys(value).length !== 1) return undefined
+  const ref = value.$ref as Partial<PlanRef['$ref']> | undefined
+  return typeof ref?.step === 'number' && Array.isArray(ref.path) ? (ref as PlanRef['$ref']) : undefined
+}
+
+/**
+ * Inputs for a step: made from its endpoint's schema, with the flow's fields over them, kept to those that fit
+ * the schema with each reference standing in as what the schema made there
+ */
+function inputsFor(flowName: string, step: FlowStep, label: string, options: Options): fc.Arbitrary<unknown> {
+  const { endpoint, template, gens } = step
+  const merged = { ...options, ...endpoint.options }
+  let base: fc.Arbitrary<unknown>
+  try {
+    base = valid(endpoint.input, merged)
+  } catch (error) {
+    if (error instanceof ZodzillaError) throw new ZodzillaError(`${flowName}: ${label}: ${error.message}`)
+    throw error
+  }
+  const budget = merged.maxRejections ?? 1000
+  const standIn = (_: RefTarget, there: unknown) => there
+  let last: unknown
+  return budgetedFilter(
+    fc.tuple(base, fc.tuple(...gens.map((g) => g.arbitrary))),
+    ([made, generated]) => fits(endpoint, (last = fill(template, made, generated, standIn))),
+    budget,
+    () =>
+      `${flowName}: Couldn't make input for ${label} that fits its schema with the fields the flow fixes: ${budget} in a row ` +
+      `didn't, like ${clip(fc.stringify(last))} (${misfit(endpoint, last)}). Change the fields it gives, or ` +
+      'generate them with zz.gen',
+  ).map(([made, generated]) => fill(template, made, generated, asPlanRef))
+}
+
+/** One run of a flow, decided before it starts: each step's input, with generated values and references in it */
+export interface FlowPlan {
+  format: 'zodzilla-flow-plan'
+  version: 1
+  flow: string
+  steps: PlannedStep[]
+}
+
+export interface PlannedStep {
+  /** Its number in the flow, counting from 1 */
+  step: number
+  endpoint: string
+  as: string
+  expect: Expectation
+  /** What to send, with references to earlier steps' output written as { $ref: { step, path } } */
+  input: unknown
+}
+
+/** What happened at one step of a plan */
+export interface StepRecord {
+  step: number
+  endpoint: string
+  as: string
+  expect: Expectation
+  /** What was sent, with references filled in. Missing when a reference couldn't be */
+  input?: unknown
+  /** Why the step didn't run, if it didn't */
+  skipped?: string
+  outcome?: Outcome
+  classification?: Classification
+  /** What it returned: a response's body as JSON, or the value itself */
+  output?: unknown
+}
+
+/** What an executor made of a step: a call, or a reason not to make one */
+type Execution = { outcome: Outcome; classification: Classification; output: unknown; called?: Called } | string
+
+/** Runs a plan's steps in order, filling in references from earlier records, with `after` told of each */
+async function play(
+  plan: FlowPlan,
+  execute: (step: PlannedStep, input: unknown) => Promise<Execution>,
+  after?: (record: StepRecord, records: readonly StepRecord[], called: Called | undefined) => void | Promise<void>,
+): Promise<StepRecord[]> {
+  const records: StepRecord[] = []
+  const byStep = new Map<number, StepRecord>()
+  for (const planned of plan.steps) {
+    const { step, endpoint, as, expect } = planned
+    const resolved = resolve(planned.input, byStep)
+    let record: StepRecord
+    let called: Called | undefined
+    if (!resolved.ok) {
+      record = { step, endpoint, as, expect, skipped: resolved.reason }
+    } else {
+      const done = await execute(planned, resolved.value)
+      if (typeof done === 'string') {
+        record = { step, endpoint, as, expect, input: resolved.value, skipped: done }
+      } else {
+        called = done.called
+        const { outcome, classification, output } = done
+        record = { step, endpoint, as, expect, input: resolved.value, outcome, classification, output }
+      }
+    }
+    records.push(record)
+    byStep.set(step, record)
+    await after?.(record, records, called)
+  }
+  return records
+}
+
+type Resolved = { ok: true; value: unknown } | { ok: false; reason: string }
+
+/** A planned input with its references filled in from earlier steps' records */
+function resolve(input: unknown, byStep: ReadonlyMap<number, StepRecord>): Resolved {
+  let missing: string | undefined
+  const walk = (value: unknown): unknown => {
+    if (missing !== undefined) return value
+    const ref = planRefOf(value)
+    if (ref) {
+      const found = lookUp(ref, byStep)
+      if (!found.ok) missing = found.reason
+      return found.ok ? found.value : undefined
+    }
+    if (Array.isArray(value)) return value.map(walk)
+    if (isPlainObject(value)) {
+      const out: Record<string, unknown> = {}
+      for (const [key, field] of Object.entries(value)) {
+        Object.defineProperty(out, key, { value: walk(field), enumerable: true, writable: true, configurable: true })
+      }
+      return out
+    }
+    return value
+  }
+  const value = walk(input)
+  return missing === undefined ? { ok: true, value } : { ok: false, reason: missing }
+}
+
+function lookUp({ step, path }: PlanRef['$ref'], byStep: ReadonlyMap<number, StepRecord>): Resolved {
+  const record = byStep.get(step)
+  const what = `step ${step}${record ? ` (${record.endpoint})` : ''}`
+  const gave = path.length ? `didn't produce ${pathText(path)}` : "didn't succeed"
+  if (record?.classification?.kind !== 'success') return { ok: false, reason: `${what} ${gave}` }
+  let at: unknown = record.output
+  for (const key of path) {
+    if (typeof at !== 'object' || at === null || !Object.hasOwn(at, key))
+      return { ok: false, reason: `${what} ${gave}` }
+    at = (at as Record<string | number, unknown>)[key]
+  }
+  return at === undefined ? { ok: false, reason: `${what} ${gave}` } : { ok: true, value: at }
+}
+
+const pathText = (path: readonly (string | number)[]) =>
+  path
+    .map((key, i) =>
+      typeof key === 'number'
+        ? `[${key}]`
+        : /^[A-Za-z_$][\w$]*$/.test(key)
+          ? `${i ? '.' : ''}${key}`
+          : `[${JSON.stringify(key)}]`,
+    )
+    .join('')
+
+export interface FlowOptions extends Options {
+  /** Who steps are made as, by name. Each context goes to call() untouched. Default: one actor, 'anyone' */
+  actors?: Record<string, unknown>
+  /**
+   * Stops requests to any host but loopback and allowHosts, and fails the step that made one. Default true. It
+   * can't see raw sockets or child processes
+   */
+  offline?: boolean
+  /** Hosts the code under test may reach, with offline on */
+  allowHosts?: readonly string[]
+  /** Stops starting new runs after this long */
+  budgetMs?: number
+  /** Rerun just one earlier failure, using the `rerun just this` line from its report */
+  replay?: string
+  numRuns?: number
+  seed?: number
+  /** How many simpler plans to try once one fails, before reporting the simplest so far. Default 1000 */
+  maxShrinks?: number
+  /** How many different ways of failing to look for before stopping. Default 1 */
+  maxFailures?: number
+}
+
+/** What a flow's steps did, across its runs */
+export interface FlowStats {
+  runs: number
+  /** Why it made fewer runs than planned, if it did */
+  partial?: string
+  steps: StepStats[]
+}
+
+export interface StepStats {
+  step: number
+  endpoint: string
+  as: string
+  expect: Expectation
+  /** How its calls classified */
+  outcomes: OutcomeCounts
+  /** Runs it didn't get to run in */
+  skipped: number
+  /** Why, each reason once */
+  skippedBecause: string[]
+}
+
+// Enough reasons to see what's going on, without listing one for every run
+const MAX_REASONS = 5
+
+function actorsOf(options: FlowOptions): ActorRef[] {
+  const actors = Object.entries(options.actors ?? { anyone: undefined }).map(([name, context]) => ({ name, context }))
+  if (!actors.length) throw new ZodzillaError('actors needs at least one actor')
+  return actors
+}
+
+/** Each step's actor, checked against the actors */
+function actorNames(flow: Flow, actors: readonly ActorRef[]): string[] {
+  const names = actors.map((actor) => actor.name)
+  return flow.steps.map((step, i) => {
+    const name = step.as ?? names[0]!
+    if (!names.includes(name)) {
+      throw new ZodzillaError(
+        `${flow.name}: step ${i + 1} (${step.endpoint.name}) is as '${name}', which isn't one of the actors: ` +
+          `${names.join(', ')}${nameOthers(actors)}`,
+      )
+    }
+    return name
+  })
+}
+
+const nameOthers = (actors: readonly ActorRef[]) =>
+  actors.length === 1 && actors[0]!.name === 'anyone' ? '. Pass actors in the options to name others' : ''
+
+/** Plans for a flow: every step's input, made afresh for each run */
+function plansFor(flow: Flow, options: FlowOptions, actors: readonly ActorRef[]): fc.Arbitrary<FlowPlan> {
+  const as = actorNames(flow, actors)
+  const inputs = flow.steps.map((step, i) =>
+    inputsFor(flow.name, step, `step ${i + 1} (${step.endpoint.name})`, options),
+  )
+  return fc.tuple(...inputs).map((made): FlowPlan => ({
+    format: 'zodzilla-flow-plan',
+    version: 1,
+    flow: flow.name,
+    steps: made.map((input, i) => ({
+      step: i + 1,
+      endpoint: flow.steps[i]!.endpoint.name,
+      as: as[i]!,
+      expect: flow.steps[i]!.expect,
+      input,
+    })),
+  }))
+}
+
+// How a classification reads in a headline, and how an expectation does
+const DID: Record<Classification['kind'], string> = {
+  success: 'succeeded',
+  denied: 'was denied',
+  'not-found': 'came back not found',
+  invalid: 'was turned away as invalid',
+  refused: 'was refused',
+  crash: 'crashed',
+}
+const WANTED: Record<Exclude<Expectation, 'any'>, string> = {
+  success: 'succeed',
+  denied: 'be denied',
+  'not-found': 'come back not found',
+  invalid: 'be turned away as invalid',
+}
+
+/**
+ * Checks a flow: runs it with inputs made afresh each time, and fails when a step crashes on valid input,
+ * tries to reach the network, or doesn't classify as it expects. Resolves to what each step did
+ */
+export async function checkFlow(flow: Flow, options: FlowOptions = {}): Promise<FlowStats> {
+  const callSite = frames(new Error())
+  if (!Array.isArray(flow?.steps)) throw new ZodzillaError('checkFlow needs a flow, as zz.flow makes')
+  const actors = actorsOf(options)
+  const plans = plansFor(flow, options, actors)
+  const guard = options.offline === false ? undefined : await Offline.start(options.allowHosts)
+  try {
+    return await checkWith(flow, plans, options, { actors, callSite, guard })
+  } finally {
+    await guard?.stop()
+  }
+}
+
+async function checkWith(
+  flow: Flow,
+  plans: fc.Arbitrary<FlowPlan>,
+  options: FlowOptions,
+  { actors, callSite, guard }: { actors: readonly ActorRef[]; callSite: string[]; guard: Offline | undefined },
+): Promise<FlowStats> {
+  const settings: Settings = {
+    subject: flow.name,
+    callSite,
+    ...fromEnvironment(flow.name, options),
+    maxShrinks: options.maxShrinks,
+    maxFailures: maxFailuresFrom(options.maxFailures),
+    deadline: options.budgetMs === undefined ? undefined : Date.now() + options.budgetMs,
+  }
+  const found = new Failures(settings)
+  const stats: StepStats[] = flow.steps.map((step, i) => ({
+    step: i + 1,
+    endpoint: step.endpoint.name,
+    as: step.as ?? actors[0]!.name,
+    expect: step.expect,
+    outcomes: newCounts(),
+    skipped: 0,
+    skippedBecause: [],
+  }))
+  const byName = new Map(actors.map((actor) => [actor.name, actor]))
+  const label = (record: StepRecord) =>
+    `step ${record.step} (${record.endpoint}${actors.length > 1 ? ` as ${record.as}` : ''})`
+
+  const execute = async (planned: PlannedStep, input: unknown): Promise<Execution> => {
+    const { endpoint } = flow.steps[planned.step - 1]!
+    const wrong = misfit(endpoint, input)
+    if (wrong !== undefined) return `its input didn't fit its schema once references were filled in: ${wrong}`
+    const called = await callAs(endpoint, input, byName.get(planned.as)!, guard)
+    return { outcome: called.outcome, classification: called.classification, output: outputOf(called), called }
+  }
+
+  /** Counts what a step did, and throws if it failed */
+  const judge = (record: StepRecord, records: readonly StepRecord[], called: Called | undefined) => {
+    const counts = stats[record.step - 1]!
+    if (record.skipped !== undefined || !called) {
+      counts.skipped++
+      if (counts.skippedBecause.length < MAX_REASONS && !counts.skippedBecause.includes(record.skipped!)) {
+        counts.skippedBecause.push(record.skipped!)
+      }
+      return
+    }
+    const classification = record.classification!
+    tallyOutcome(counts.outcomes, classification)
+    const verdict = failed(record, classification, called)
+    if (!verdict) return
+    const full = new Verdict(verdict.message, {
+      thrown: verdict.thrown,
+      thrownBy: `Thrown by ${record.endpoint}`,
+      notes: [...transcript(records), ...verdict.notes],
+      kind: verdict.kind,
+      actor: record.as,
+      where: record.endpoint,
+    })
+    // A failure already reported doesn't end the run, so the steps after it still get checked
+    if (!found.counts('flow', full)) throw full
+  }
+
+  const failed = (record: StepRecord, classification: Classification, called: Called): Verdict | undefined => {
+    const headline = `${flow.name} ${label(record)}`
+    const [host] = called.reached
+    if (host !== undefined)
+      return new Verdict(`${headline} tried to reach ${host}`, { kind: `step ${record.step}: offline` })
+    const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
+    if (classification.kind === 'crash') {
+      return new Verdict(`${headline} crashed on valid input`, {
+        ...thrown,
+        notes: gaveBack(called),
+        kind: `step ${record.step}: crash`,
+      })
+    }
+    const { expect } = record
+    if (expect === 'any' || classification.kind === expect) return undefined
+    const did = classification.kind === 'refused' ? `was refused (${classification.code})` : DID[classification.kind]
+    return new Verdict(`${headline} ${did}, but was expected to ${WANTED[expect]}`, {
+      ...thrown,
+      notes: gaveBack(called),
+      kind: `step ${record.step}: ${classification.kind}, expected ${expect}`,
+    })
+  }
+
+  const ran = await runPass(
+    'flow',
+    plans,
+    [],
+    async (plan) => void (await play(plan, execute, judge)),
+    (plan) => ({ input: plan, rows: [] }),
+    settings,
+    found,
+  )
+  if (!found.all.length && !settings.replay) warnUnchecked(flow, stats, ran.runs)
+  found.report()
+  return {
+    runs: ran.runs,
+    ...(ran.interrupted ? { partial: `ran ${ran.runs} runs before running out of time` } : {}),
+    steps: stats,
+  }
+}
+
+/** What the steps up to now did, for a report */
+const transcript = (records: readonly StepRecord[]): Note[] =>
+  records.map((record) => [
+    `${record.step}. ${record.endpoint}`,
+    record.skipped !== undefined
+      ? `skipped: ${record.skipped}`
+      : `${clip(fc.stringify(record.input))}  ${describeClass(record.classification!)}`,
+  ])
+
+/** Warns about each step with an expectation that never got to run, since then nothing checked it */
+function warnUnchecked(flow: Flow, stats: readonly StepStats[], runs: number) {
+  for (const step of stats) {
+    if (step.expect === 'any' || !runs || step.skipped < runs) continue
+    console.warn(
+      `zodzilla: ${flow.name}: step ${step.step} (${step.endpoint}) never ran, so what it expects went unchecked: ` +
+        step.skippedBecause.join('; '),
+    )
+  }
+}

@@ -10,6 +10,7 @@ export type Pass =
   | 'isolation'
   | 'attacker-sequence'
   | 'isolation-sequence'
+  | 'flow'
 
 /** Thrown when a check finds an input the code mishandles. The message is the report; the fields are for tooling */
 export class CheckFailure extends Error {
@@ -506,6 +507,7 @@ const PASSES: readonly Pass[] = [
   'isolation',
   'attacker-sequence',
   'isolation-sequence',
+  'flow',
 ]
 
 export interface Replay {
