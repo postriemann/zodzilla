@@ -8,7 +8,7 @@ This is called fuzzing. You don't need to know anything about it to use zodzilla
 test('POST /orders', () => zz.checkRoute(app.fetch, { method: 'POST', path: '/orders', body: CreateOrder }))
 ```
 
-It works with Zod 4, any test runner, tRPC, any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers, and Node servers like Express and Fastify. There's also `zz.check` for plain functions, and `zz.suite` to check every endpoint of an app at once, as different users and tenants.
+It works with Zod 4, any test runner, tRPC, any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers, and Node servers like Express and Fastify. There's also `zz.check` for plain functions, `zz.suite` to check every endpoint of an app at once, as different users and tenants, and `zz.flow` to check a journey through it, like creating a project, sharing it, and opening it as the colleague it was shared with.
 
 ## What it finds
 
@@ -767,6 +767,95 @@ It works by swapping those functions for ones that check the host, and putting t
 - a client that kept its own copy of `fetch` or `http.request` from before the check started
 - requests made by other code at the same time in the same process, like a test running alongside, which it stops too
 
+## Flows
+
+Some code only runs at the end of a journey. Opening a project someone shared with you needs the project to exist and the share to have happened first, and a made-up project id never gets past "not found". A suite's runs of calls get there by chance. A flow spells out the journey, and checks each step does what it should:
+
+```ts
+import { zz } from 'zodzilla'
+
+const createProject = zz.endpoint('projects.create', CreateProject, (input, actor) =>
+  api.createProject(input, actor.context),
+)
+// …and the same for the others
+
+const collaborate = zz.flow('collaborate on a project', ({ step }) => {
+  const project = step(createProject, {})
+  const doc = step(uploadDocument, { projectId: project.id })
+  step(shareProject, { projectId: project.id, userId: 'cai' })
+  step(getProject, { projectId: project.id }, { as: 'colleague', expect: 'success' })
+  step(getDocument, { documentId: doc.id }, { as: 'colleague', expect: 'success' })
+  step(getDocument, { documentId: doc.id }, { as: 'otherTenant', expect: 'denied' })
+})
+
+test('collaborating on a project', () => zz.checkFlow(collaborate, { actors }))
+```
+
+`zz.endpoint(name, schema, call)` makes an endpoint, the same `{ name, input, call }` a [suite](#fuzz-a-whole-app) takes, that also knows what `call` returns. Then each `step(endpoint, input, { as, expect })` adds a call:
+
+- **It returns a reference** to what the call returns. `project.id` or `doc.items[0].id` is filled in when the flow runs, from what that step actually returned. A response's body is read as JSON.
+- **`input` fixes part of the input.** A value is sent as it is, a reference is filled in, `zz.gen(arbitrary)` makes that field with a fast-check arbitrary, and anything left out is made up from the schema, as `zz.valid` makes it. A plain object merges into what's made up, field by field, so `{ address: { city: 'Leeds' } }` fixes the city and makes up the rest. Anything else, arrays included, replaces it.
+- **`as`** names one of `actors`, whose value goes to `call` untouched. Without it, a step runs as the first actor.
+- **`expect`** is `'success'`, `'denied'`, `'not-found'`, `'invalid'` or `'any'`, the default, judged as a suite [sorts calls](#fuzz-a-whole-app). Whatever a step expects, valid input must never crash it.
+
+The function runs once, when the flow is defined, and steps run in the order you write them. A reference can only point back, to an earlier step.
+
+If the fields you fix can't fit the schema, say they break a `.refine()` that compares two fields, `checkFlow` says which step. If a step refers to a step that didn't succeed, or to a field it didn't return, it's skipped with the reason, and the flow carries on. Skipping isn't a failure, but a step with an `expect` that never ran, in any run, gets a warning, since nothing checked it.
+
+`zz.checkFlow` takes `actors`, `numRuns`, `seed`, `budgetMs`, `examples`, `replay`, `maxShrinks`, `maxFailures`, `offline` and `allowHosts`, as the other checks do, and [stays offline](#staying-offline) by default, as suites do. It resolves to counts for each step: how its calls were sorted, and how often it was skipped, and why.
+
+### Reading a flow's report
+
+```
+CheckFailure: collaborate on a project step 4 (projects.get as colleague) crashed on valid input
+
+  1. projects.create  as owner      {"name":" "}   made up: name
+                                    success  {"id":"5f16c2e2-…","name":" "}
+  3. projects.share   as owner      {"projectId":"5f16c2e2-…","userId":"cai","role":"viewer"}   made up: role
+                                    success  {"shared":true}
+✗ 4. projects.get     as colleague  {"projectId":"5f16c2e2-…"}
+                                    crash  TypeError: Cannot read properties of undefined (reading 'since')
+
+  found            on run 2, then simplified 15 times
+  rerun just this  replay: 'flow:1298010093:1:0:0:2:2:0*7:1:0*3'
+  always test it   examples: [{"format":"zodzilla-flow-plan",…}]
+
+Thrown by projects.get: TypeError: Cannot read properties of undefined (reading 'since')
+```
+
+Each step shows who it ran as, what it sent and which fields of that were made up, then how it was sorted and the start of what it gave back. ✗ marks the step that failed, and a skipped step says why. The stack points at the line that threw or, when nothing did, at the `step(…)` that expected something else.
+
+A failing run simplifies in two stages. First, steps come out, latest first, each with any steps that refer to it, and each removal that still fails the same way stays. What's left is the failing step and the steps it needs, whether it needs them for what they returned or for what they did, like the share above, which step 4 doesn't refer to. Then the made-up fields simplify, a step at a time. Taking a step out can make a later step fail some other way, like coming back "not found" without the step that made the thing. Those don't count, so the report is always about the failure that was found.
+
+`replay` reruns the whole run. `examples` takes plans like the one on the `always test it` line, and runs them first. A pinned plan can still lose steps, but its fields stay as they are.
+
+That's the first bug in the [flows example](examples/flows). The second lets another tenant read a document, which the last step catches.
+
+### Plans
+
+A plan is one run of a flow, decided before it starts: each step's input, with the made-up values in it, and references written as `{ "$ref": { "step": 1, "path": ["id"] } }`. It's plain data, so it can be saved, and run against something else:
+
+```ts
+const [plan] = fc.sample(zz.planFlow(collaborate, { actors }), { seed: 42, numRuns: 1 })
+
+const records = await zz.runPlan(plan, async (step, input) => {
+  try {
+    return { threw: false, value: await client.call(step.endpoint, input, step.as) }
+  } catch (error) {
+    return { threw: true, error }
+  }
+})
+```
+
+`zz.planFlow` gives plans as a fast-check arbitrary, and the same seed always gives the same plans. `zz.runPlan` runs one with your own `execute(step, input)`, filling in references from earlier steps, and resolves to a record of each step: what it sent, how it was sorted (by `zz.classify`, or your own `classify: (outcome, step) => …`), what it gave back, and how long it took in `ms`, or why it was skipped. Run the same plan against two builds and compare the records. `zz.planToJson` and `zz.planFromJson` write and read plans as JSON, keeping the dates, BigInts, maps, sets and `undefined` that JSON can't carry on its own.
+
+### Limits
+
+- Steps run one at a time, in the order they're written. Flows don't try other orders, or calls at the same time, so they won't find a race.
+- The flow's function runs once, so a flow can't branch on what a step returned. Write two flows instead.
+- References are typed from what `zz.endpoint`'s call returns, as far as objects go. Inside an array, or for an endpoint that doesn't say, like those from the adapters, they're untyped.
+- In a plan, a reference is an object with one key, `$ref`. An input of your own with just that key would be read as a reference.
+
 ## Testing functions
 
 Not everything is an endpoint. `zz.check` does the same for any function that takes input you check with Zod:
@@ -992,31 +1081,38 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 
 ## Reference
 
-|                                   |                                                                                                                                                            |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `zz.checkRoute(handler, options)` | Check an endpoint                                                                                                                                          |
-| `zz.check(fn, options)`           | Check a function                                                                                                                                           |
-| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                                                                                    |
-| `zz.suite(endpoints, options)`    | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                                                                                  |
-| `fromTrpc(router, options)`       | From `zodzilla/trpc`: an endpoint for every procedure of a tRPC router. See [A whole tRPC app](#a-whole-trpc-app)                                          |
-| `fromOpenApi(document, options)`  | From `zodzilla/openapi`: an endpoint for every operation in an OpenAPI 3 document. See [An app with an OpenAPI document](#an-app-with-an-openapi-document) |
-| `zz.classify(outcome)`            | The default way a suite sorts a call: `success`, `denied`, `not-found`, `invalid`, `refused` or `crash`                                                    |
-| `zz.idLike`                       | The default rule for which fields take the victim's ids, to build on                                                                                       |
-| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                                                                                |
-| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                                                                           |
-| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                                                                               |
-| `zz.valid(schema)`                | Generates values the schema accepts                                                                                                                        |
-| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                                                                                             |
-| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says                                                                  |
-| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`                                                                      |
-| `zz.mixIn(schema, values)`        | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }`                                                        |
-| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                                                                                             |
-| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`                                                                |
-| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                                                                             |
-| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                                                                                             |
-| `fc`                              | fast-check                                                                                                                                                 |
+|                                                 |                                                                                                                                                            |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zz.checkRoute(handler, options)`               | Check an endpoint                                                                                                                                          |
+| `zz.check(fn, options)`                         | Check a function                                                                                                                                           |
+| `zz.trpc(procedure, options)`                   | Check a tRPC procedure through a caller                                                                                                                    |
+| `zz.suite(endpoints, options)`                  | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                                                                                  |
+| `zz.flow(name, define)`                         | A journey of calls, where later ones use what earlier ones returned. See [Flows](#flows)                                                                   |
+| `zz.checkFlow(flow, options)`                   | Check a flow                                                                                                                                               |
+| `zz.endpoint(name, input, call)`                | An endpoint for a flow or a suite, that knows what `call` returns                                                                                          |
+| `zz.gen(arbitrary)`                             | A field of a step's input, made by a fast-check arbitrary                                                                                                  |
+| `zz.planFlow(flow, options)`                    | Plans for runs of a flow, as plain data, from a fast-check arbitrary                                                                                       |
+| `zz.runPlan(plan, execute)`                     | Run a plan with your own `execute`, and get a record of each step                                                                                          |
+| `zz.planToJson(plans)`, `zz.planFromJson(text)` | Write and read plans as JSON                                                                                                                               |
+| `fromTrpc(router, options)`                     | From `zodzilla/trpc`: an endpoint for every procedure of a tRPC router. See [A whole tRPC app](#a-whole-trpc-app)                                          |
+| `fromOpenApi(document, options)`                | From `zodzilla/openapi`: an endpoint for every operation in an OpenAPI 3 document. See [An app with an OpenAPI document](#an-app-with-an-openapi-document) |
+| `zz.classify(outcome)`                          | The default way a suite sorts a call: `success`, `denied`, `not-found`, `invalid`, `refused` or `crash`                                                    |
+| `zz.idLike`                                     | The default rule for which fields take the victim's ids, to build on                                                                                       |
+| `zz.sequence(options)`                          | Check random runs of calls, with ids from earlier calls fed into later ones                                                                                |
+| `zz.step(fn, options)`                          | A step for `zz.sequence` that calls a function or tRPC procedure                                                                                           |
+| `zz.request(handler, options)`                  | A step for `zz.sequence` that sends a request to an endpoint                                                                                               |
+| `zz.valid(schema)`                              | Generates values the schema accepts                                                                                                                        |
+| `zz.parsed(schema)`                             | Generates what `schema.parse` returns for them                                                                                                             |
+| `zz.invalid(schema)`                            | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says                                                                  |
+| `zz.override(schema, arbitrary)`                | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`                                                                      |
+| `zz.mixIn(schema, values)`                      | An entry for `overrides` that mixes `values` into what zodzilla makes, half the time or `{ share }`                                                        |
+| `zz.rawBody(text)`                              | A request body that isn't JSON, for `examples`                                                                                                             |
+| `zz.jsonQuery(name)`                            | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=`                                                                |
+| `zz.serve(app)`                                 | Starts a Node server, like an Express app, and gives `{ handler, url, close }`                                                                             |
+| `zz.describeSchema(schema)`                     | A few words on what a schema is, as zodzilla's messages put it                                                                                             |
+| `fc`                                            | fast-check                                                                                                                                                 |
 
-A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
+A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (like `'valid'`, `'invalid'`, `'auth'` or `'flow'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 
 Every check and generator also takes `overrides`, `extraKeys` (add unknown fields to some objects, default `true`), `maxRejections` (how many made-up values a strict rule can turn down in a row before zodzilla gives up, default 1000) and `maxDepth` (how deep `z.lazy` schemas nest, default 5).
 

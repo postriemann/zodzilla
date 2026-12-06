@@ -70,7 +70,7 @@ const records: StepRecord[] = await zz.runPlan(plan, (step, input) => execute(st
 
 A plan is everything about one run that can be decided before it starts: the steps, their order, each step's input with the generated values in it, and references as paths. It's plain data, with references written as `{ "$ref": { "step": 1, "path": ["id"] } }`, and nothing in it depends on a particular run, so the same plan can run against two builds and give comparable records. `zz.planToJson` and `zz.planFromJson` write and read it as JSON, keeping dates, BigInts and `undefined` that JSON can't carry on its own.
 
-`runPlan` runs the steps in order with `execute(step, input)`, which returns an `Outcome`, after filling in references from earlier records. It reads a returned `Response`'s body as JSON for references to use. Each record has the step, the input it was sent, its classification and output, or that it was skipped and why. `runPlan` takes `classify`, to classify a step's outcome, by default with `zz.classify`.
+`runPlan` runs the steps in order with `execute(step, input)`, which returns an `Outcome`, after filling in references from earlier records. It reads a returned `Response`'s body as JSON for references to use. Each record has the step, the input it was sent, its classification and output, and how long the call took in `ms`, or that it was skipped and why. `runPlan` takes `classify`, to classify a step's outcome, by default with `zz.classify`.
 
 `zz.checkFlow(flow, options)` is `planFlow`, an executor that calls each step's endpoint as its actor, and the checks: no crash on a valid input, and every `expect` met. It takes `actors`, `seed`, `numRuns`, `budgetMs`, `examples`, `replay`, `maxShrinks`, `maxFailures`, `offline` and `allowHosts`, and the generation options, as `zz.check` does, and resolves to counts for each step.
 
@@ -80,6 +80,8 @@ When a run fails at step k, the plan simplifies in two stages:
 
 1. **Steps come out.** zodzilla tries the plan without each step, along with any steps that refer to it, latest first. A step after step k, or one step k doesn't depend on, comes out and the run still fails. Step k's ancestors don't, since without them it would be skipped. So the plan comes down to step k and the steps it depends on.
 2. **Generated fields simplify,** a step at a time, as zodzilla simplifies any value.
+
+Both stages only keep a simpler plan if it fails the same way, at the same step: taking a step out can make a later one fail some other way, like coming back "not found" without the step that made the thing, and that's not the failure that was found. zz.check only holds to this when collecting failures, but for flows it's always on.
 
 **Change from the brief:** the brief cuts to step k and its ancestors directly. fast-check's shrinker only sees whether a smaller plan still fails, not which step failed, so zodzilla gets there by taking steps out instead. It reaches the same plan, takes a few more tries, and also handles a failure that needs two branches of the flow.
 
@@ -113,6 +115,14 @@ These come after review, building on what suites already do:
 - **Id pool (item 5).** Suites already pass ids along by kind, from what endpoints produce to what they consume. An untyped pool would join it: every id-like value in an output, a UUID-shaped string or the value at a key like `id` or `projectId`, tagged with the endpoint that made it, and drawn on by id-like input fields half the time. It'd use zz.idLike's rule, which a user can replace, and reset every run.
 - **Chains (item 6).** `zz.checkChains(endpoints)` is the suite's runs of calls on their own: each endpoint that takes ids gets runs ending in chains that make what it takes, with `produces` and `consumes` inferred from names as they are now, and reach reported with and without chains. The brief asks for `fc.commands`. The suite's runs use zodzilla's own arrays, which shrink by taking steps out by halves, and only offer a step once what it takes has been made, which is what `fc.commands`' model would be for. I'd keep them, unless the diff tool needs fast-check's command format.
 - **Bad input mid-flow (item 7).** `invalidAt: 'last' | 'each'`: once a step's ancestors have run, send it bad input too, which must come back `invalid` or `denied`.
+
+## Ideas from review
+
+Three ideas came up while this was being built. They're not in the brief, so they're here for review rather than built. Each builds on plans and records being plain data.
+
+- **A skill for setting flows up.** A `SKILL.md`, in the repo and the package, that tells a coding agent how to write flows for an app: list its endpoints (with `fromTrpc`, `fromOpenApi` or `zz.endpoint`), propose journeys from their names (make a thing, then read, change and delete it; share it, then open it as the person it was shared with; read it as another tenant, expecting `denied`), write them as a test, run it, and read the trace to fix the flow or report the bug. It's documentation, with no code behind it. Open question: whether it ships as a Claude Code skill, an `AGENTS.md` section, or both.
+- **A live view.** `checkFlow` and `zz.suite` would take `onEvent`, called as each run starts, each step's record comes in, and each failure is found and simplified. On that, a `zodzilla/view` subpath export: a local server, on loopback only, serving one page that draws the flow as a graph, with steps as nodes and references as edges, coloured as calls come in by how they were sorted, with the current run's trace beside it. It would use `node:http` and server-sent events, and draw its own SVG, so it adds no dependencies. Steps are already in an order the edges allow, so laying out the graph is one row per step.
+- **Load testing.** Fuzzing wants inputs that break code, and load testing wants timings under load, so it would be its own call: `zz.loadFlow(flow, { actors, concurrency, durationMs })` running many plans at once, each plan's steps in order, and reporting each step's p50, p95 and p99 times, throughput, and calls by how they were sorted. Records already have `ms`. In-process calls time the handler, not the network, so this is for finding slow steps and how they scale, not a replacement for a load test against a deployed environment, and it stays offline like the rest. A smaller first step: `checkFlow`'s counts could give each step's slowest times from the runs it already makes.
 
 ## Limits
 
