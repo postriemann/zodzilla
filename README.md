@@ -125,6 +125,14 @@ Once it's fixed, swap `replay` for the `always test it` line. That request then 
   examples: [{"items":[{"sku":"","qty":1}],"coupon":" "}],
 ```
 
+To rerun a failure without editing the test, say one from CI, put it in `ZODZILLA_REPLAY` instead, as the check's name from the report, `=`, and the token:
+
+```sh
+ZODZILLA_REPLAY='POST /orders=valid:1:1:0*4:3:1' pnpm vitest
+```
+
+Separate several with `;`. A check named there reruns just that request, whatever its own `replay` option says, and every other check runs as usual.
+
 ## Bad requests
 
 An endpoint should turn a bad request away with a 400 (or a 422). This one reads the body without checking it:
@@ -368,7 +376,7 @@ Only `method`, `path` and `body` are needed.
 - **A schema that accepts anything can't tell good input from bad.** A `.catch()` or `z.unknown()` makes every value valid, so zodzilla warns once, skips the bad-input pass, and the good inputs it sends may look nothing like real ones. If the schema wraps a stricter one, point zodzilla at that.
 - **Lengths reach their limits.** Strings up to 1,000 characters, and arrays and sets up to 100 items, now and then come out at exactly their max length, one under it, or their min, so a limit that spans fields (a full name of at most 70 characters, say) gets tested. Longer limits are left alone, since values that big get slow to build on every run.
 - **Simplifying a failure is capped.** Once a request fails, zodzilla tries up to 1,000 simpler ones to find the simplest that still fails, taking out half a list at a time before it looks at single items. Against an endpoint that queries a database that can take a few seconds. Set `maxShrinks` to try fewer, and the report says when it stopped there: `found on run 3, then simplified 40 times, stopping at maxShrinks (100 tries)`.
-- **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job.
+- **Runs are repeatable.** Pass `seed` to send the same requests every time, and raise `numRuns` for a deeper search, say in a nightly job. `ZODZILLA_SEED` and `ZODZILLA_NUM_RUNS` in the environment do the same for every check that doesn't set its own, so a nightly job can run `ZODZILLA_NUM_RUNS=5000 pnpm vitest` without changing any tests.
 - **Deep runs need more time.** Nested schemas can run at only a few hundred checks a second, so `numRuns` in the thousands can outlast Vitest's default 5 second timeout. Give that test a timeout of its own, as the third argument to `test` (`60_000`, say), or raise `testTimeout` in your Vitest config.
 
 ## Testing functions

@@ -10,8 +10,8 @@ import {
   type Settings,
   errorName,
   frames,
+  fromEnvironment,
   newStats,
-  parseReplay,
   requireSuccesses,
   runPass,
   tally,
@@ -115,15 +115,13 @@ async function checkAs(
   fn: (input: never) => unknown,
   options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
 ): Promise<CheckStats> {
+  const subject = subjectOf(fn, options.name)
   const settings: Settings = {
-    subject: subjectOf(fn, options.name),
+    subject,
     callSite: frames(new Error()),
-    replay: parseReplay(options.replay),
-    numRuns: options.numRuns,
-    seed: options.seed,
+    ...fromEnvironment(subject, options),
     maxShrinks: options.maxShrinks,
   }
-  const { subject } = settings
   const schema = options.input
   // A .catch() or z.unknown() makes every value valid, so there's no bad input, and good input is anything
   const anything = acceptsAnything(schema)

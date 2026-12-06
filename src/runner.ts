@@ -231,6 +231,46 @@ function whereThrown(thrown: unknown): string[] {
 const row = ([label, text]: Note) => `  ${label.padEnd(16)} ${text}`
 const plural = (n: number, noun: string, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
+/**
+ * replay, numRuns and seed for a check: from its options, or else from ZODZILLA_NUM_RUNS and ZODZILLA_SEED.
+ * ZODZILLA_REPLAY, like 'POST /orders=valid:1234:0;createOrder=invalid:7:2', wins for the checks it names
+ */
+export function fromEnvironment(
+  subject: string,
+  options: { replay?: string; numRuns?: number; seed?: number },
+): Pick<Settings, 'replay' | 'numRuns' | 'seed'> {
+  const env = typeof process === 'undefined' ? {} : process.env
+  return {
+    replay: parseReplay(replayNamed(subject, env.ZODZILLA_REPLAY) ?? options.replay),
+    numRuns: options.numRuns ?? wholeNumber('ZODZILLA_NUM_RUNS', env.ZODZILLA_NUM_RUNS),
+    seed: options.seed ?? wholeNumber('ZODZILLA_SEED', env.ZODZILLA_SEED),
+  }
+}
+
+function wholeNumber(name: string, text: string | undefined): number | undefined {
+  if (!text?.trim()) return undefined
+  if (!/^\s*-?\d+\s*$/.test(text)) throw new ZodzillaError(`${name} should be a whole number, not '${text}'`)
+  return Number(text)
+}
+
+/** The token ZODZILLA_REPLAY gives the check called `subject`, if any */
+function replayNamed(subject: string, value: string | undefined): string | undefined {
+  let token: string | undefined
+  for (const entry of value?.split(';') ?? []) {
+    if (!entry.trim()) continue
+    // Tokens have no '=', but names might
+    const at = entry.lastIndexOf('=')
+    if (at <= 0) {
+      throw new ZodzillaError(
+        "ZODZILLA_REPLAY should look like 'name=token;name=token', with each name as reports give it, like " +
+          `'POST /orders=valid:1234:0'; got '${value}'`,
+      )
+    }
+    if (entry.slice(0, at).trim() === subject) token = entry.slice(at + 1).trim()
+  }
+  return token
+}
+
 export interface Replay {
   pass: Pass
   seed: number

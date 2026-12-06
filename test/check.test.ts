@@ -502,6 +502,52 @@ describe('simplifying large arrays', () => {
   })
 })
 
+describe('the environment', () => {
+  const buggy = (raw: unknown) => Order.parse(raw).coupon!.length
+  const counted = () => {
+    let calls = 0
+    return { fn: (raw: unknown) => void (calls++, Order.parse(raw)), calls: () => calls }
+  }
+
+  test('ZODZILLA_NUM_RUNS and ZODZILLA_SEED apply where the options say nothing', async () => {
+    vi.stubEnv('ZODZILLA_NUM_RUNS', '7')
+    onTestFinished(() => void vi.unstubAllEnvs())
+    expect((await check(counted().fn, { input: Order })).valid.runs).toBe(7)
+    expect((await check(counted().fn, { input: Order, numRuns: 3 })).valid.runs).toBe(3)
+    vi.stubEnv('ZODZILLA_SEED', '42')
+    const fromEnv = await failure(check(buggy, { input: Order }))
+    vi.stubEnv('ZODZILLA_SEED', '')
+    const fromOption = await failure(check(buggy, { input: Order, seed: 42 }))
+    expect(fromEnv.replay).toBe(fromOption.replay)
+  })
+
+  test('ZODZILLA_REPLAY reruns the checks it names, over their replay option', async () => {
+    const first = await failure(check(buggy, { input: Order, seed: 1 }))
+    vi.stubEnv('ZODZILLA_REPLAY', `other=valid:5:0;buggy=${first.replay}`)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const again = await failure(check(buggy, { input: Order, replay: 'valid:999:0' }))
+    expect(again.input).toEqual(first.input)
+    expect(again.message).toMatch(/found +on run 1\n/)
+    // Checks it doesn't name run as usual
+    const { fn, calls } = counted()
+    await check(fn, { input: Order, numRuns: 10 })
+    expect(calls()).toBe(20)
+  })
+
+  test('malformed values get a clear error', async () => {
+    onTestFinished(() => void vi.unstubAllEnvs())
+    vi.stubEnv('ZODZILLA_NUM_RUNS', 'lots')
+    await expect(check(buggy, { input: Order })).rejects.toThrow(
+      /ZODZILLA_NUM_RUNS should be a whole number, not 'lots'/,
+    )
+    vi.unstubAllEnvs()
+    vi.stubEnv('ZODZILLA_REPLAY', 'buggy')
+    await expect(check(buggy, { input: Order })).rejects.toThrow(
+      /ZODZILLA_REPLAY should look like 'name=token;name=token'/,
+    )
+  })
+})
+
 describe('replay tokens', () => {
   // Shrinking 100 numbers down takes many steps, which makes a long path
   const Numbers = z.array(z.int().min(0).max(1000)).length(100)

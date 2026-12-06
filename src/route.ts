@@ -9,8 +9,8 @@ import {
   type Presentation,
   type Settings,
   frames,
+  fromEnvironment,
   newStats,
-  parseReplay,
   requireSuccesses,
   runPass,
   tally,
@@ -124,15 +124,13 @@ export async function checkRoute<S extends Schema>(
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     throw new ZodzillaError(`checkRoute sends a JSON body, so it needs POST, PUT, PATCH or DELETE, not ${method}`)
   }
+  const subject = `${method} ${path}`
   const settings: Settings = {
-    subject: `${method} ${path}`,
+    subject,
     callSite: frames(new Error()),
-    replay: parseReplay(options.replay),
-    numRuns: options.numRuns,
-    seed: options.seed,
+    ...fromEnvironment(subject, options),
     maxShrinks: options.maxShrinks,
   }
-  const { subject } = settings
   if (acceptsAnything(schema)) {
     warnOnce(
       schema,
