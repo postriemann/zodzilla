@@ -1,6 +1,6 @@
 import { initTRPC, TRPCError } from '@trpc/server'
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as z from 'zod'
 import { CheckFailure, zz } from '../src/index.js'
 
@@ -68,6 +68,80 @@ describe('tRPC through a caller', () => {
     // tRPC copies the crash's stack onto its error, so the report points at the procedure
     const firstFrame = error.stack?.split('\n').find((line) => /^\s+at /.test(line))
     expect(firstFrame).toMatch(/trpc\.test\.ts/)
+  })
+})
+
+describe('zz.trpc', () => {
+  const r = initTRPC.create()
+  const Rename = z.object({ id: z.string(), name: z.string().max(40) })
+  const router = r.router({
+    orders: r.router({
+      create: r.procedure.input(CreateOrder).mutation(({ input }) => ({ units: input.items.length })),
+      // Its own errors on some valid input, which zz.trpc allows without being told
+      reserve: r.procedure.input(CreateOrder).mutation(({ input }) => {
+        if (input.coupon !== undefined) throw new TRPCError({ code: 'CONFLICT', message: 'coupons are sold out' })
+        return { units: input.items.length }
+      }),
+      createWithCoupon: r.procedure.input(CreateOrder).mutation(({ input }) => ({ code: input.coupon!.toUpperCase() })),
+      // A role check that reads the raw input before tRPC validates it
+      rename: r.procedure
+        .use(async ({ getRawInput, next }) => {
+          const raw = (await getRawInput()) as { id?: unknown }
+          if (typeof raw?.id !== 'string') throw new TRPCError({ code: 'FORBIDDEN' })
+          return next()
+        })
+        .input(Rename)
+        .mutation(({ input }) => input),
+      // The same, but it crashes on input that isn't an object
+      renameCrashing: r.procedure
+        .use(async ({ getRawInput, next }) => {
+          const raw = (await getRawInput()) as { id: string }
+          if (raw.id.length > 100) throw new TRPCError({ code: 'FORBIDDEN' })
+          return next()
+        })
+        .input(Rename)
+        .mutation(({ input }) => input),
+    }),
+  })
+  const call = r.createCallerFactory(router)({})
+
+  test("allows a procedure's own errors, and expects tRPC's BAD_REQUEST for bad input", async () => {
+    await zz.trpc(call.orders.create, { input: CreateOrder })
+    const stats = await zz.trpc(call.orders.reserve, { input: CreateOrder })
+    expect(stats.valid.refused['TRPCError [CONFLICT]']).toBeGreaterThan(0)
+    expect(stats.invalid.rejected).toEqual({ 'TRPCError [BAD_REQUEST]': stats.invalid.runs })
+  })
+
+  test('reports a crash, named after the procedure', async () => {
+    const error = await failure(zz.trpc(call.orders.createWithCoupon, { input: CreateOrder }))
+    expect(error.message).toMatch(/^orders\.createWithCoupon threw on valid input\n/)
+  })
+
+  test("a middleware that turns bad input away first needs rejects: 'throws'", async () => {
+    const error = await failure(zz.trpc(call.orders.rename, { input: Rename }))
+    expect(error.message).toMatch(/^orders\.rename threw on invalid input, but not a ZodError\. .*rejects: 'throws'/)
+    await zz.trpc(call.orders.rename, { input: Rename, rejects: 'throws' })
+  })
+
+  test("but a crash in one is still a crash under rejects: 'throws'", async () => {
+    const error = await failure(zz.trpc(call.orders.renameCrashing, { input: Rename, rejects: 'throws' }))
+    expect(error.message).toMatch(/^orders\.renameCrashing crashed on invalid input instead of rejecting it\n/)
+  })
+
+  test('takes the usual check options', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    const conflict = (e: unknown) => e instanceof TRPCError && e.code === 'CONFLICT'
+    const examples = [{ items: [{ sku: 'a', qty: 1 }], coupon: 'SPRING' }]
+    const stats = await zz.trpc(call.orders.reserve, {
+      input: CreateOrder,
+      allowErrors: conflict,
+      examples,
+      numRuns: 5,
+    })
+    // fast-check counts examples among the runs. This one has a coupon, so it's refused
+    expect(stats.valid.runs).toBe(5)
+    expect(stats.valid.refused['TRPCError [CONFLICT]']).toBeGreaterThanOrEqual(1)
   })
 })
 

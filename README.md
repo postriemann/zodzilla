@@ -156,22 +156,17 @@ There's a small working app for each, with tests, in [examples](examples).
 
 ## tRPC
 
-The simplest way is to check a procedure through a caller. It needs no server, and covers queries as well as mutations:
+The simplest way is to check a procedure through a caller, with `zz.trpc`. It needs no server, and covers queries as well as mutations:
 
 ```ts
-import { TRPCError } from '@trpc/server'
 import { zz } from 'zodzilla'
 
 const caller = createCaller({}) // your context goes here
 
-test('orders.create', () =>
-  zz.check(caller.orders.create, {
-    input: CreateOrder,
-    allowErrors: (e) => e instanceof TRPCError && e.code !== 'INTERNAL_SERVER_ERROR',
-  }))
+test('orders.create', () => zz.trpc(caller.orders.create, { input: CreateOrder }))
 ```
 
-tRPC turns bad input away with a `BAD_REQUEST` error caused by the `ZodError`, which is what `zz.check` expects, so there's nothing to set for that. `allowErrors` lets the procedure throw its own errors on good input, like `NOT_FOUND`. It leaves out `INTERNAL_SERVER_ERROR` because that's how tRPC hands back a crash, and crashes are what you want to hear about:
+`zz.trpc` is `zz.check` set up for tRPC. On good input, the procedure may throw its own errors, like `NOT_FOUND`, but not `INTERNAL_SERVER_ERROR`, because that's how tRPC hands back a crash, and crashes are what you want to hear about:
 
 ```
 CheckFailure: orders.create threw on valid input
@@ -184,6 +179,10 @@ Thrown by orders.create: TRPCError [INTERNAL_SERVER_ERROR] <- TypeError: Cannot 
      16|       const discount = input.coupon ? COUPONS[input.coupon].percent : 0
        |                                                             ^
 ```
+
+Bad input must get the `BAD_REQUEST` that tRPC sends when the `ZodError` turns it away. If a middleware turns some bad input away before tRPC checks it, like a role check that reads the raw input, set `rejects: 'throws'`, and then any tRPC error but `INTERNAL_SERVER_ERROR` counts.
+
+`zz.trpc` takes all of `zz.check`'s options. Setting `allowErrors` replaces its default. Reports name the procedure by its path, like `orders.create`.
 
 To check a mutation over HTTP instead, go through tRPC's fetch adapter. Queries are GET requests, so they can't be checked this way yet.
 
@@ -277,6 +276,7 @@ Only `method`, `path` and `body` are needed.
 | `minSuccesses` | How many good requests must get a 2xx or 3xx. Without it, zodzilla warns when none do                                 |
 | `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                                             |
 | `headers`      | Headers to send with every request. A function is called for each request, for headers that change                    |
+| `around`       | Wraps every request. See [Wrapping each call](#wrapping-each-call)                                                    |
 | `auth`         | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth) |
 | `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                                                 |
 | `replay`       | Rerun just one earlier failure                                                                                        |
@@ -311,12 +311,33 @@ Good input must not make it throw. Bad input must make it throw a `ZodError`, or
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `input`                                 | The Zod schema for the function's argument                                                                                                                                 |
 | `name`                                  | What reports call the function, when you pass a wrapper around the one you're testing                                                                                      |
+| `around`                                | Wraps every call. See [Wrapping each call](#wrapping-each-call)                                                                                                            |
 | `output`                                | A schema for what it returns                                                                                                                                               |
 | `allowErrors`                           | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |
 | `minSuccesses`                          | How many good inputs must not throw. Without it, zodzilla warns when every one throws an error from `allowErrors`                                                          |
 | `given: 'parsed'`                       | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
 | `rejects`                               | How it turns bad input away, if not with a `ZodError`: `'throws'` (any error that isn't a crash like a `TypeError`), a function that decides, or `false` to skip bad input |
 | `examples`, `replay`, `numRuns`, `seed` | As for `checkRoute`                                                                                                                                                        |
+
+## Wrapping each call
+
+To time calls, count them, or run each one inside a database transaction that's rolled back afterwards, pass `around` rather than wrapping your function or handler. That keeps its name in reports. zodzilla calls `around` with a function that makes the call, and the input (for `zz.check`) or the `Request` (for `zz.checkRoute`):
+
+```ts
+zz.check(createOrder, {
+  input: CreateOrder,
+  around: async (call, input) => {
+    await db.query('BEGIN')
+    try {
+      return await call()
+    } finally {
+      await db.query('ROLLBACK')
+    }
+  },
+})
+```
+
+Whatever `around` returns or throws counts as the call's result, so return what `call()` gives you.
 
 ## Custom values
 
@@ -390,6 +411,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | --------------------------------- | ----------------------------------------------------------------------------------------- |
 | `zz.checkRoute(handler, options)` | Check an endpoint                                                                         |
 | `zz.check(fn, options)`           | Check a function                                                                          |
+| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                   |
 | `zz.valid(schema)`                | Generates values the schema accepts                                                       |
 | `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                            |
 | `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says |

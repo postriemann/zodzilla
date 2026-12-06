@@ -55,6 +55,11 @@ export interface RouteOptions<S extends Schema> extends Options {
     /** Statuses a request with missing or broken credentials must get. Default: any 4xx */
     rejectStatus?: number[]
   }
+  /**
+   * Wraps every request, to time it, count it, or run it inside a transaction, without wrapping the handler.
+   * `call` sends `request` to the handler, and around must resolve to the Response it gives
+   */
+  around?: (call: () => Promise<Response>, request: Request) => Promise<Response>
   /** Bodies to always try first, like the `always test it` line from an earlier failure */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
@@ -131,18 +136,25 @@ export async function checkRoute<S extends Schema>(
     const logged: unknown[] = []
     const consoleError = console.error
     console.error = (...args: unknown[]) => void logged.push(...args)
+    const { around } = options
     try {
-      const response = await handler(request)
-      return {
-        status: response.status,
-        text: await response.text(),
-        logged: logged.find((l) => l instanceof Error) ?? logged[0],
+      const response = await (around ? around(async () => handler(request), request) : handler(request))
+      // Checked by shape, not instanceof, since a handler may use another fetch implementation's Response
+      if (typeof response?.status === 'number' && typeof response.text === 'function') {
+        return {
+          status: response.status,
+          text: await response.text(),
+          logged: logged.find((l) => l instanceof Error) ?? logged[0],
+        }
       }
     } catch (error) {
       return { error }
     } finally {
       console.error = consoleError
     }
+    throw new ZodzillaError(
+      'around should resolve to the Response from call(), like around: async (call) => { ...; return call() }',
+    )
   }
 
   const replyNotes = (reply: { status: number; text: string }): Note[] => [

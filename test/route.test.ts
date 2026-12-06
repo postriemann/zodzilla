@@ -97,6 +97,23 @@ describe('checkRoute passes', () => {
   })
 })
 
+test('around wraps every request, and hands back its response', async () => {
+  const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => c.json({}, 201))
+  const methods: string[] = []
+  const stats = await checkRoute(app.fetch, {
+    ...post,
+    around: async (call, request) => {
+      methods.push(request.method)
+      return call()
+    },
+  })
+  expect(methods).toHaveLength(stats.valid.runs + stats.invalid.runs)
+  expect(new Set(methods)).toEqual(new Set(['POST']))
+  await expect(checkRoute(app.fetch, { ...post, around: async () => 'nope' as unknown as Response })).rejects.toThrow(
+    /around should resolve to the Response from call\(\)/,
+  )
+})
+
 describe('checkRoute fails, with a report', () => {
   test('when a valid body crashes the endpoint into a 500', async () => {
     const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => {

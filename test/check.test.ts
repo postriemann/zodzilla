@@ -410,6 +410,44 @@ test('a name option names the code in reports, for a wrapper around it', async (
   expect(error.message).toMatch(/Thrown by convert: TypeError/)
 })
 
+describe('around', () => {
+  test('wraps every call, sees its input, and hands back its result', async () => {
+    const seen: unknown[] = []
+    let active = 0
+    const stats = await check((raw) => subtotal(Order.parse(raw)), {
+      input: Order,
+      output: Money,
+      around: async (call, input) => {
+        seen.push(input)
+        active++
+        try {
+          return await call()
+        } finally {
+          active--
+        }
+      },
+    })
+    expect(seen).toHaveLength(stats.valid.runs + stats.invalid.runs)
+    expect(active).toBe(0)
+  })
+
+  test('an error from the call reaches the report as if fn threw it', async () => {
+    function applyCoupon(raw: unknown) {
+      return Order.parse(raw).coupon!.toUpperCase()
+    }
+    const error = await failure(check(applyCoupon, { input: Order, around: (call) => call() }))
+    expect(error.message).toMatch(/^applyCoupon threw on valid input\n/)
+    expect(error.thrown).toBeInstanceOf(TypeError)
+  })
+})
+
+test('a name that is not a string gets a clear error', async () => {
+  const notAName = Promise.reject(new Error('procedure not found'))
+  await expect(check(crashesOnInvalid, { input: Order, name: notAName as unknown as string })).rejects.toThrow(
+    /^name should be a string, like 'orders\.create', not a Promise\./,
+  )
+})
+
 describe('an input schema that accepts any value', () => {
   // .catch() turns every failure into a value, so nothing is invalid and every input is "valid"
   const Loose = z

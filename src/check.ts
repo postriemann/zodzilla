@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import type * as core from 'zod/v4/core'
 import { $ZodError, safeParse } from 'zod/v4/core'
-import { type Schema, accepts, issueList, warnOnce } from './internal.js'
+import { type Schema, accepts, issueList, warnOnce, ZodzillaError } from './internal.js'
 import { type InvalidInput, acceptsAnything, describeInvalid, invalid } from './invalid.js'
 import type { Options } from './options.js'
 import {
@@ -28,6 +28,11 @@ interface SharedOptions<S extends Schema> extends Options {
   input: S
   /** What reports call fn. Defaults to its name: set this when fn wraps the function you're testing */
   name?: string
+  /**
+   * Wraps every call to fn, to time it, count it, or run it inside a transaction, without wrapping fn itself.
+   * `call` runs fn on `input`, and what around resolves to (or throws) counts as fn's result
+   */
+  around?: (call: () => Promise<unknown>, input: unknown) => Promise<unknown>
   /** If given, whatever fn returns for valid input must match it */
   output?: Schema
   /**
@@ -80,12 +85,36 @@ export function check<S extends Schema>(
   fn: (input: core.input<S>) => unknown,
   options: CheckOptions<S>,
 ): Promise<CheckStats>
-export async function check(
+export function check(
+  fn: (input: never) => unknown,
+  options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
+): Promise<CheckStats> {
+  return checkAs(PLAIN, fn, options)
+}
+
+/**
+ * check() for a tRPC procedure, through a caller (`createCaller(ctx).orders.create`), with tRPC's errors
+ * understood: the procedure may throw any TRPCError on valid input except INTERNAL_SERVER_ERROR, which is
+ * how tRPC hands back a crash, and bad input must get tRPC's BAD_REQUEST caused by the ZodError. Reports
+ * name the procedure by its path.
+ */
+export function trpc<S extends Schema>(
+  procedure: (input: core.input<S>) => unknown,
+  options: CheckOptions<S>,
+): Promise<CheckStats> {
+  return checkAs(TRPC, procedure as (input: never) => unknown, {
+    ...options,
+    allowErrors: options.allowErrors ?? ((error) => isTrpcError(error) && error.code !== 'INTERNAL_SERVER_ERROR'),
+  })
+}
+
+async function checkAs(
+  kind: Kind,
   fn: (input: never) => unknown,
   options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
 ): Promise<CheckStats> {
   const settings: Settings = {
-    subject: options.name ?? nameOf(fn),
+    subject: subjectOf(fn, options.name),
     callSite: frames(new Error()),
     replay: parseReplay(options.replay),
     numRuns: options.numRuns,
@@ -118,7 +147,7 @@ export async function check(
     raw ? examples.filter((e) => accepts(schema, e)) : examples,
     async (value) => {
       stats.valid.runs++
-      const outcome = await run(fn, value)
+      const outcome = await run(fn, value, options.around)
       if (outcome.threw) {
         if (allowed(options.allowErrors, outcome.error)) return tally(stats.valid.refused, errorName(outcome.error))
         throw new Verdict(`${subject} threw on valid input`, { thrown: outcome.error })
@@ -147,20 +176,25 @@ export async function check(
 
   const rejects = options.given === 'parsed' || anything ? false : (options.rejects ?? 'zod-error')
   if (rejects === false) return stats
-  const rejected = typeof rejects === 'function' ? rejects : REJECTIONS[rejects]
+  const rejected =
+    typeof rejects === 'function'
+      ? rejects
+      : rejects === 'zod-error'
+        ? (outcome: Outcome) => outcome.threw && kind.zodError(outcome.error)
+        : (outcome: Outcome) => outcome.threw && !kind.crashed(outcome.error)
   await runPass(
     'invalid',
     invalid(schema, options),
     examples.filter((e) => !accepts(schema, e)).map((e) => describeInvalid(schema, e, [])),
     async (bad) => {
       stats.invalid.runs++
-      const outcome = await run(fn, bad.value)
+      const outcome = await run(fn, bad.value, options.around)
       if (rejected(outcome, bad)) {
         return tally(stats.invalid.rejected, outcome.threw ? errorName(outcome.error) : 'returned a value')
       }
       const notes: Note[] = [['why bad', issueList(bad.issues)]]
       if (!outcome.threw) notes.push(['returned', fc.stringify(outcome.value)])
-      throw new Verdict(invalidHeadline(subject, outcome, rejects), {
+      throw new Verdict(invalidHeadline(subject, outcome, rejects, kind), {
         notes,
         ...(outcome.threw ? { thrown: outcome.error } : {}),
       })
@@ -171,32 +205,72 @@ export async function check(
   return stats
 }
 
+/** What reports call fn: the `name` option, checked, or else fn's own name */
+function subjectOf(fn: (input: never) => unknown, name: unknown): string {
+  if (name === undefined) return nameOf(fn)
+  if (typeof name === 'string') return name
+  // Reading .name off some versions of tRPC's caller calls a procedure that isn't there, and the promise it
+  // returns rejects. Nobody else will handle that
+  if (isThenable(name)) Promise.resolve(name).catch(() => {})
+  const what = isThenable(name) ? 'a Promise' : name === null ? 'null' : `a ${typeof name}`
+  throw new ZodzillaError(
+    `name should be a string, like 'orders.create', not ${what}. Reading .name off a tRPC procedure doesn't give ` +
+      'its name: check it with zz.trpc, which names it by its path, or write the name out',
+  )
+}
+
 /** What reports call the function under test. Inline lambdas have no name, so they're "fn" */
 function nameOf(fn: (input: never) => unknown): string {
-  // tRPC callers are proxies that answer `.name` with "tRPC.proxy(<procedure path>.name)"
-  const trpc = /^tRPC\.proxy\((.+)\.name\)$/.exec(fn.name)
-  return trpc ? trpc[1]! : fn.name || 'fn'
+  if (typeof fn.name === 'string') return fn.name || 'fn'
+  // A tRPC caller is a proxy whose every property, .name included, is another proxy. Recent versions answer
+  // toString() with "tRPC.proxy(<procedure path>)"; older ones call a procedure called toString, which fails
+  try {
+    const text: unknown = fn.toString()
+    if (isThenable(text)) Promise.resolve(text).catch(() => {})
+    return (typeof text === 'string' && /^tRPC\.proxy\((.+)\)$/.exec(text)?.[1]) || 'fn'
+  } catch {
+    return 'fn'
+  }
+}
+
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === 'object' || typeof value === 'function') &&
+  value !== null &&
+  typeof (value as { then?: unknown }).then === 'function'
+
+/** What counts as a crash, and as turning input away with a ZodError, for the kind of code under test */
+interface Kind {
+  crashed: (error: unknown) => boolean
+  zodError: (error: unknown) => boolean
 }
 
 const crashes = [TypeError, RangeError, ReferenceError, SyntaxError]
 const isCrash = (error: unknown) => crashes.some((kind) => error instanceof kind)
 
+const PLAIN: Kind = { crashed: isCrash, zodError: causedByZod }
+
+// tRPC hands back a crash as an INTERNAL_SERVER_ERROR, and bad input as a BAD_REQUEST caused by the ZodError
+const TRPC: Kind = {
+  crashed: (error) => isCrash(error) || (isTrpcError(error) && error.code === 'INTERNAL_SERVER_ERROR'),
+  zodError: (error) => isTrpcError(error) && error.code === 'BAD_REQUEST' && causedByZod(error),
+}
+
+/** A TRPCError, known by its shape so zodzilla doesn't depend on @trpc/server */
+const isTrpcError = (error: unknown): error is Error & { code: string } =>
+  error instanceof Error && error.name === 'TRPCError' && typeof (error as { code?: unknown }).code === 'string'
+
 function invalidHeadline(
   subject: string,
   outcome: Outcome,
   rejects: NonNullable<CheckOptions<Schema>['rejects']>,
+  kind: Kind,
 ): string {
   if (typeof rejects === 'function') return `${subject}'s response to invalid input didn't satisfy rejects`
   if (!outcome.threw) return `${subject} accepted invalid input`
-  if (rejects === 'zod-error' && !isCrash(outcome.error)) {
+  if (rejects === 'zod-error' && !kind.crashed(outcome.error)) {
     return `${subject} threw on invalid input, but not a ZodError. If that's how it rejects input, set rejects: 'throws' or pass a predicate`
   }
   return `${subject} crashed on invalid input instead of rejecting it`
-}
-
-const REJECTIONS: Record<'zod-error' | 'throws', (outcome: Outcome) => boolean> = {
-  'zod-error': (outcome) => outcome.threw && causedByZod(outcome.error),
-  throws: (outcome) => outcome.threw && !isCrash(outcome.error),
 }
 
 function allowed(allowErrors: SharedOptions<Schema>['allowErrors'], error: unknown): boolean {
@@ -213,9 +287,16 @@ function causedByZod(error: unknown): boolean {
   return error instanceof $ZodError
 }
 
-async function run(fn: (input: never) => unknown, value: unknown): Promise<Outcome> {
+async function run(
+  fn: (input: never) => unknown,
+  value: unknown,
+  around: SharedOptions<Schema>['around'],
+): Promise<Outcome> {
   try {
-    return { threw: false, value: await fn(value as never) }
+    return {
+      threw: false,
+      value: await (around ? around(async () => fn(value as never), value) : fn(value as never)),
+    }
   } catch (error) {
     return { threw: true, error }
   }
