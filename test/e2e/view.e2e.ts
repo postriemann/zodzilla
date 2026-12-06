@@ -374,10 +374,12 @@ describe('flows and endpoints', () => {
     await sidebar(page).locator('.row', { hasText: 'update' }).first().click()
     await page.getByRole('button', { name: 'New flow from here' }).click()
     await expect.poll(() => page.locator('#flowname').inputValue()).toBe('reach items.update')
+    expect(await page.locator('.gnode').evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-label')))).toEqual(
+      ['Step 1, items.create', 'Step 2, items.update'],
+    )
     expect(
-      await page.locator('.stephead input').evaluateAll((inputs) => inputs.map((i) => (i as HTMLInputElement).value)),
-    ).toEqual(['items.create', 'items.update'])
-    expect(await page.getByLabel('Where step 2’s id comes from').inputValue()).toBe('step')
+      await page.locator('.gnode', { hasText: 'items.update' }).locator('.grow[data-field="id"] .gval').textContent(),
+    ).toBe('← step 1')
     await page.getByRole('button', { name: 'Save and run' }).click()
     await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
     await nav(page, /Flows/).click()
@@ -399,7 +401,9 @@ describe('flows and endpoints', () => {
     ])
     await card.getByRole('button', { name: 'Edit a copy of make then read' }).click()
     await expect.poll(() => page.locator('#flowname').inputValue()).toBe('make then read copy')
-    expect(await page.getByLabel('Which step 2’s id comes from').inputValue()).toBe('1')
+    expect(
+      await page.locator('.gnode', { hasText: 'items.get' }).locator('.grow[data-field="id"] .gval').textContent(),
+    ).toBe('← step 1')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await expect.poll(() => sidebar(page).locator('.row', { hasText: 'make then read copy' }).count()).toBe(1)
   })
@@ -431,53 +435,93 @@ describe('the command palette', () => {
 })
 
 describe('the flow editor', () => {
-  async function newFlow(page: Page, name: string, endpoints: string[]) {
+  const node = (page: Page, endpoint: string) => page.locator('.gnode', { hasText: endpoint })
+  const steps = (page: Page) =>
+    page.locator('.gnode').evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-label')))
+  const field = (page: Page, endpoint: string, name: string) =>
+    node(page, endpoint).locator(`.grow[data-field="${name}"] .gval`).textContent()
+  const place = (page: Page, endpoint: string) =>
+    node(page, endpoint).evaluate((n) => [(n as HTMLElement).style.left, (n as HTMLElement).style.top])
+  /** Drags endpoints from the list onto the canvas, each where it's put */
+  async function newFlow(page: Page, name: string, endpoints: [string, number, number][]) {
     await sidebar(page).getByRole('button', { name: '+ New flow' }).click()
     await page.locator('#flowname').fill(name)
-    for (const endpoint of endpoints) {
-      await page.locator('.addstep input').fill(endpoint)
-      await page.locator('.addstep input').press('Enter')
+    for (const [i, [endpoint, x, y]] of endpoints.entries()) {
+      await page
+        .getByLabel(`Add ${endpoint}`, { exact: true })
+        .dragTo(page.locator('#gcanvas'), { targetPosition: { x, y } })
+      await expect.poll(() => page.locator('.gnode').count()).toBe(i + 1)
     }
   }
+  /** Drags from one step's ● onto a field of another */
+  async function link(page: Page, from: string, to: string, name: string) {
+    const a = (await node(page, from).locator('.gport.out').boundingBox())!
+    const b = (await node(page, to).locator(`.grow[data-field="${name}"]`).boundingBox())!
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(b.x + 30, b.y + b.height / 2, { steps: 8 })
+    await page.mouse.up()
+  }
 
-  test('makes a flow, linking an id field to the step that made one, then saves and runs it', async () => {
+  test('builds a flow by dragging endpoints in, linking an id to the step that made one, then saves and runs it', async () => {
     const page = await start(checks())
-    await newFlow(page, 'rename what was made', ['items.create', 'items.update', 'items.get'])
-    expect(await page.locator('.stepcard').count()).toBe(3)
-    expect(await page.getByLabel('Where step 2’s id comes from', { exact: true }).inputValue()).toBe('step')
-    expect(await page.getByLabel('Which step 2’s id comes from', { exact: true }).inputValue()).toBe('1')
+    await newFlow(page, 'rename what was made', [
+      ['items.create', 140, 120],
+      ['items.update', 430, 120],
+      ['items.get', 430, 330],
+    ])
+    // The editor takes the whole width
+    expect(await sidebar(page).isHidden()).toBe(true)
+    expect(await steps(page)).toEqual(['Step 1, items.create', 'Step 2, items.update', 'Step 3, items.get'])
+    expect(await field(page, 'items.update', 'id')).toBe('← step 1')
+    expect(await field(page, 'items.get', 'id')).toBe('← step 1')
+    expect(await page.locator('.gedge').count()).toBe(2)
+    await node(page, 'items.update').locator('.gname').click()
     await page.getByLabel('Where step 2’s name comes from', { exact: true }).selectOption('value')
     await page.getByLabel('Step 2’s name', { exact: true }).fill('renamed')
+    await page.getByLabel('Step 2’s name', { exact: true }).press('Tab')
+    await expect.poll(() => field(page, 'items.update', 'name')).toBe('"renamed"')
+    await node(page, 'items.get').locator('.gname').click()
     await page.getByLabel('What step 3 must do').selectOption('success')
+    await page.locator('.gcode summary').click()
     await expect
-      .poll(() => page.locator('pre.code').textContent())
+      .poll(() => page.locator('#gcode').textContent())
       .toContain("step(endpoint('items.update'), { id: step1.id, name: 'renamed' }")
     await page.getByRole('button', { name: 'Save and run' }).click()
     await expect.poll(() => status(page), { timeout: 30_000 }).toBe('PASSED')
     expect(await sidebar(page).locator('.row', { hasText: 'rename what was made' }).count()).toBe(1)
   })
 
-  test('moving and removing steps keeps references pointing at the right step', async () => {
+  test('links steps by dragging from one to another, refuses a loop, and numbers steps in the order they run', async () => {
     const page = await start(checks())
-    await newFlow(page, 'shuffle', ['items.create', 'items.get'])
-    await page.getByRole('button', { name: 'Move step 2 up', exact: true }).click()
-    // items.get is now first, and can't take an id from a step after it, so its id goes back to made up
-    expect(await page.getByLabel('Where step 1’s id comes from', { exact: true }).inputValue()).toBe('made-up')
-    await page.getByRole('button', { name: 'Move step 2 up', exact: true }).click()
-    await page.getByLabel('Where step 2’s id comes from', { exact: true }).selectOption('step')
+    await newFlow(page, 'shuffle', [
+      ['items.get', 140, 120],
+      ['items.create', 430, 120],
+    ])
+    expect(await steps(page)).toEqual(['Step 1, items.get', 'Step 2, items.create'])
+    expect(await field(page, 'items.get', 'id')).toBe('made up')
+    // items.get takes from items.create, so runs after it, wherever it sits
+    await link(page, 'items.create', 'items.get', 'id')
+    await expect.poll(() => steps(page)).toEqual(['Step 1, items.create', 'Step 2, items.get'])
+    expect(await field(page, 'items.get', 'id')).toBe('← step 1')
+    await link(page, 'items.get', 'items.create', 'name')
+    await expect.poll(() => page.locator('#toast').textContent()).toMatch(/That would make a loop/)
+    expect(await field(page, 'items.create', 'name')).toBe('made up')
+    // Removing the step it took from puts the id back to made up
     await page.getByRole('button', { name: 'Remove step 1', exact: true }).click()
-    expect(await page.locator('.stepcard').count()).toBe(1)
-    expect(await page.getByLabel('Where step 1’s id comes from', { exact: true }).inputValue()).toBe('made-up')
+    await expect.poll(() => steps(page)).toEqual(['Step 1, items.get'])
+    expect(await field(page, 'items.get', 'id')).toBe('made up')
+    expect(await page.locator('.gedge').count()).toBe(0)
   })
 
-  test('says why it can’t save, then edits and deletes a saved flow', async () => {
+  test('says why it can’t save, then edits and deletes a saved flow, which keeps where its steps are', async () => {
     const page = await start(checks())
     await sidebar(page).getByRole('button', { name: '+ New flow' }).click()
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await expect.poll(() => page.locator('.errors').textContent()).toBe('Give the flow a name')
     await page.locator('#flowname').fill('make then read')
-    await page.locator('.addstep input').fill('items.create')
-    await page.locator('.addstep input').press('Enter')
+    await page.getByLabel('Search endpoints to add').fill('items.create')
+    await page.getByLabel('Search endpoints to add').press('Enter')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await expect
       .poll(() => page.locator('.errors').textContent())
@@ -485,9 +529,11 @@ describe('the flow editor', () => {
     await page.locator('#flowname').fill('just make one')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await expect.poll(() => page.locator('.errors').count()).toBe(0)
+    const at = await place(page, 'items.create')
     await page.getByRole('button', { name: 'Cancel' }).click()
     await sidebar(page).getByRole('button', { name: 'Edit just make one' }).click()
     await expect.poll(() => page.locator('#flowname').inputValue()).toBe('just make one')
+    expect(await place(page, 'items.create')).toEqual(at)
     page.once('dialog', (dialog) => void dialog.accept())
     await page.getByRole('button', { name: 'Delete' }).click()
     await expect.poll(() => sidebar(page).locator('.row', { hasText: 'just make one' }).count()).toBe(0)

@@ -18,6 +18,8 @@ export interface FlowSpecStep {
   expect?: Expectation
   /** The fields this step fixes. The rest are made up from the endpoint's schema */
   input?: Record<string, unknown>
+  /** Where the step sits in the view's flow editor. Running the flow ignores it */
+  at?: { x: number; y: number }
 }
 
 const EXPECTATIONS: readonly Expectation[] = ['success', 'denied', 'not-found', 'invalid', 'any']

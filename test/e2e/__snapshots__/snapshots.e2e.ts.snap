@@ -464,96 +464,65 @@ exports[`the page, page by page > the failures 1`] = `
 exports[`the page, page by page > the flow editor, with a flow being made 1`] = `
 "- main:
   - heading "New flow" [level=1]
-  - paragraph: "A journey through the app: each step calls an endpoint as an actor. Fields you leave made up come from the schema, fresh each run, and a field can take what an earlier step returned."
-  - text: Name
   - textbox "Name":
-    - /placeholder: "like: share a project with a colleague"
+    - /placeholder: "Name it, like: share a project with a colleague"
     - text: rename what was made
-  - text: STEP 01
-  - combobox "Endpoint for step 1": items.create
-  - button "Move step 1 up" [disabled]: ↑
-  - button "Move step 1 down": ↓
-  - button "Remove step 1": ×
-  - combobox "Who step 1 runs as":
-    - option "as owner" [selected]
-    - option "as guest"
-  - combobox "What step 1 must do":
-    - option "expects anything but a crash" [selected]
-    - option "expects success"
-    - option "expects denied"
-    - option "expects not found"
-    - option "expects invalid"
-  - text: Input name string
-  - combobox "Where step 1’s name comes from":
-    - option "Made up" [selected]
-    - option "Fixed value"
-  - text: fresh from the schema each run STEP 02
-  - combobox "Endpoint for step 2": items.update
-  - button "Move step 2 up": ↑
-  - button "Move step 2 down": ↓
-  - button "Remove step 2": ×
-  - combobox "Who step 2 runs as":
-    - option "as owner" [selected]
-    - option "as guest"
-  - combobox "What step 2 must do":
-    - option "expects anything but a crash" [selected]
-    - option "expects success"
-    - option "expects denied"
-    - option "expects not found"
-    - option "expects invalid"
-  - text: Input id uuid string
-  - combobox "Where step 2’s id comes from":
-    - option "Made up"
-    - option "Fixed value"
-    - option "From a step" [selected]
-  - combobox "Which step 2’s id comes from":
-    - 'option "step 1: items.create" [selected]'
-  - textbox "Where step 2’s id is, in what that step returned":
-    - /placeholder: id
-    - text: id
-  - text: name string
-  - combobox "Where step 2’s name comes from":
-    - option "Made up" [selected]
-    - option "Fixed value"
-    - option "From a step"
-  - text: fresh from the schema each run STEP 03
-  - combobox "Endpoint for step 3": items.get
-  - button "Move step 3 up": ↑
-  - button "Move step 3 down" [disabled]: ↓
-  - button "Remove step 3": ×
-  - combobox "Who step 3 runs as":
-    - option "as owner" [selected]
-    - option "as guest"
-  - combobox "What step 3 must do":
-    - option "expects anything but a crash"
-    - option "expects success" [selected]
-    - option "expects denied"
-    - option "expects not found"
-    - option "expects invalid"
-  - text: Input id uuid string
-  - combobox "Where step 3’s id comes from":
-    - option "Made up"
-    - option "Fixed value"
-    - option "From a step" [selected]
-  - combobox "Which step 3’s id comes from":
-    - 'option "step 1: items.create"'
-    - 'option "step 2: items.update" [selected]'
-  - textbox "Where step 3’s id is, in what that step returned":
-    - /placeholder: id
-    - text: id
-  - combobox "Endpoint for a new step"
-  - button "Add step"
   - button "Save and run"
   - button "Save"
   - button "Copy as code"
   - button "Copy JSON"
   - button "Cancel"
-  - text: Preview 3 steps
-  - img "Steps of rename what was made":
-    - button "Step 1, items.create": STEP 01 ANY items.create as owner
-    - button "Step 2, items.update": STEP 02 ANY items.update as owner · uses step 1
-    - button "Step 3, items.get": STEP 03 EXPECT SUCCESS items.get as owner · uses step 2
-  - text: "As code for a test const renameWhatWasMade = zz.flow('rename what was made', ({ step }) => { const step1 = step(endpoint('items.create'), {}, { as: 'owner' }) const step2 = step(endpoint('items.update'), { id: step1.id }, { as: 'owner' }) step(endpoint('items.get'), { id: step2.id }, { as: 'owner', expect: 'success' }) })""
+  - text: Endpoints drag one in
+  - searchbox "Search endpoints to add"
+  - text: items
+  - button "Add items.create": create item W
+  - button "Add items.get": get W
+  - button "Add items.update": update W
+  - text: users
+  - button "Add users.list": list user W
+  - img
+  - group "Step 1, items.create":
+    - text: 1 items.create as owner
+    - button "Remove step 1": ×
+    - text: name made up
+  - group "Step 2, items.update":
+    - text: 2 items.update as owner
+    - button "Remove step 2": ×
+    - text: id ← step 1 name made up
+  - group "Step 3, items.get":
+    - text: 3 items.get as owner · expects success
+    - button "Remove step 3": ×
+    - text: id ← step 1
+  - button "Zoom out": −
+  - text: 100%
+  - button "Zoom in": +
+  - button "Fit"
+  - button "Arrange"
+  - complementary "Step 3":
+    - text: STEP 03
+    - combobox "Endpoint for step 3": items.get
+    - button "Remove step 3": ×
+    - combobox "Who step 3 runs as":
+      - option "as owner" [selected]
+      - option "as guest"
+    - combobox "What step 3 must do":
+      - option "expects anything but a crash"
+      - option "expects success" [selected]
+      - option "expects denied"
+      - option "expects not found"
+      - option "expects invalid"
+    - text: Input id uuid string
+    - combobox "Where step 3’s id comes from":
+      - option "Made up"
+      - option "Fixed value"
+      - option "From a step" [selected]
+    - combobox "Which step 3’s id comes from":
+      - 'option "step 1: items.create" [selected]'
+      - 'option "step 2: items.update"'
+    - textbox "Where step 3’s id is, in what that step returned":
+      - /placeholder: id
+      - text: id
+  - group: "As code, for a test const renameWhatWasMade = zz.flow('rename what was made', ({ step }) => { const step1 = step(endpoint('items.create'), {}, { as: 'owner' }) step(endpoint('items.update'), { id: step1.id }, { as: 'owner' }) step(endpoint('items.get'), { id: step1.id }, { as: 'owner', expect: 'success' }) })""
 `;
 
 exports[`the page, page by page > the flows, with their steps 1`] = `

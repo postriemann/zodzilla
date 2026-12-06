@@ -120,12 +120,18 @@ describe('the page, page by page', () => {
   test('the flow editor, with a flow being made', async () => {
     const page = await scripted('#new')
     await page.locator('#flowname').fill('rename what was made')
-    for (const endpoint of ['items.create', 'items.update', 'items.get']) {
-      await page.locator('.addstep input').fill(endpoint)
-      await page.locator('.addstep input').press('Enter')
+    for (const [endpoint, x, y] of [
+      ['items.create', 140, 120],
+      ['items.update', 430, 120],
+      ['items.get', 430, 330],
+    ] as const) {
+      await page
+        .getByLabel(`Add ${endpoint}`, { exact: true })
+        .dragTo(page.locator('#gcanvas'), { targetPosition: { x, y } })
     }
     await page.getByLabel('What step 3 must do').selectOption('success')
-    await expect.poll(() => page.locator('pre.code').textContent()).toContain('zz.flow(')
+    await page.locator('.gcode summary').click()
+    await expect.poll(() => page.locator('#gcode').textContent()).toContain('zz.flow(')
     await page.locator('#flowname').blur()
     await settle(page)
     expect(await structure(page, 'main')).toMatchSnapshot()

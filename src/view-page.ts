@@ -303,13 +303,10 @@ pre.report { margin: 0; padding: 12px 16px 16px; font: 11.5px/1.55 var(--mono); 
 .bar i { display: block; height: 100%; }
 
 /* Editor */
-.editor { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; align-items: start; }
 .field-label { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; font-weight: 600; display: block; margin-bottom: 5px; }
 .input, .select { background: var(--panel); border: 1px solid var(--line-2); font: 12.5px var(--mono); padding: 6px 8px; border-radius: 6px; width: 100%; color: var(--text); }
 .input:focus, .select:focus { outline: none; border-color: var(--accent-2); box-shadow: 0 0 0 3px var(--accent-soft); }
 .input.name { font: 600 15px var(--mono); padding: 8px 10px; }
-.stepcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-top: 12px; }
-.stepcard.invalid { border-color: var(--crash-line); }
 .stephead { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .stephead .n { font: 600 11px var(--mono); color: var(--muted); letter-spacing: .06em; white-space: nowrap; }
 .stephead .tools { margin-left: auto; display: flex; gap: 2px; }
@@ -324,8 +321,6 @@ pre.report { margin: 0; padding: 12px 16px 16px; font: 11.5px/1.55 var(--mono); 
 .frow .ftype { display: block; font: 10.5px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .idtag { font: 600 9.5px var(--mono); color: var(--accent-2); border: 1px solid color-mix(in srgb, var(--accent-2) 40%, transparent); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
 .fromstep { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 6px; }
-.addstep { margin-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.preview { position: sticky; top: 0; display: grid; gap: 16px; }
 pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: var(--code); overflow: auto; max-height: 340px; background: var(--panel-2); }
 .errors { color: var(--crash-text); font-size: 12.5px; background: var(--crash-soft); border: 1px solid var(--crash-line); border-radius: 8px; padding: 8px 12px; margin-top: 12px; }
 .editbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
@@ -333,6 +328,77 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
 .box-title { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 9px 14px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; }
 .empty-note { color: var(--muted); padding: 24px 0; }
 .lede { color: var(--muted); margin: 4px 0 18px; max-width: 900px; }
+
+/* The flow editor: endpoints to drag in, the canvas, and the picked step */
+.app.editing { grid-template-columns: minmax(0, 1fr); }
+.app.editing aside.side { display: none; }
+.page.wide { max-width: none; padding-bottom: 16px; }
+.gtop { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.gtop h1 { white-space: nowrap; }
+.gtop .input.name { flex: 1; min-width: 220px; max-width: 520px; }
+.gtop .tools { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.gedit { display: grid; grid-template-columns: 230px minmax(0, 1fr) 340px; gap: 12px; height: calc(100vh - 150px); min-height: 440px; }
+.gpal { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; }
+.gpal-find { padding: 8px; border-bottom: 1px solid var(--line); }
+.gpal-find .input { font-size: 12px; padding: 5px 8px; }
+.gpal-list { overflow: auto; min-height: 0; padding: 2px 0 8px; }
+.gpal-group { padding: 8px 12px 2px; font: 600 10.5px var(--mono); color: var(--faint); letter-spacing: .04em; }
+.gpal-item { display: flex; align-items: center; gap: 6px; padding: 3px 12px 3px 18px; font: 12px var(--mono); cursor: grab; }
+.gpal-item:hover, .gpal-item:focus-visible { background: var(--hover); outline: none; }
+.gpal-item:active { cursor: grabbing; }
+.gpal-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpal-item .k { font: 600 9.5px var(--mono); color: var(--faint); }
+.gpal-item .k.makes { color: var(--success); }
+.gcanvas { position: relative; overflow: hidden; touch-action: none; outline: none; background: radial-gradient(circle, var(--grid) 1px, transparent 1px) 0 0 / 20px 20px, var(--panel-2); }
+.gcanvas:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-2); }
+.gcanvas.panning { cursor: grabbing; }
+.gcanvas.dropping { box-shadow: inset 0 0 0 2px var(--accent); background-color: var(--accent-soft); }
+.gworld { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.gedges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.gedge { fill: none; stroke: var(--accent-2); stroke-width: 1.6; opacity: .6; }
+.gedge.hot { opacity: 1; stroke-width: 2.2; }
+.gedge.temp { opacity: 1; stroke-dasharray: 5 4; }
+.gnode { position: absolute; background: var(--panel); border-radius: 8px; padding-bottom: 8px; box-shadow: 0 0 0 1px var(--line-2), 0 2px 8px rgba(0,0,0,.16); user-select: none; }
+.gnode.selected { box-shadow: 0 0 0 2px var(--accent-2), 0 6px 18px rgba(0,0,0,.24); }
+.gnode.invalid { box-shadow: 0 0 0 1.5px var(--crash); }
+.gnode.dragging { opacity: .92; z-index: 2; }
+.gnode.gdrop { box-shadow: 0 0 0 2px var(--accent); }
+.ghead { position: relative; box-sizing: border-box; height: 50px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; border-bottom: 1px solid var(--line); cursor: grab; }
+.gnum { font: 600 11px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 4px; padding: 1px 6px; }
+.gtitle { flex: 1; min-width: 0; }
+.gname { font: 600 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gsub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gx { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 15px; line-height: 1; padding: 3px 5px; border-radius: 4px; margin-right: 6px; }
+.gx:hover { color: var(--crash); background: var(--crash-soft); }
+.gport { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--panel); border: 2px solid var(--line-2); box-sizing: border-box; }
+.gport.out { right: -6px; top: 12px; border-color: var(--accent-2); cursor: crosshair; }
+.gport.out:hover, .gport.in:hover { background: var(--accent-2); transform: scale(1.25); }
+.grow { position: relative; box-sizing: border-box; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; font: 11.5px var(--mono); }
+.grow .gport.in { left: -6px; top: 7px; cursor: crosshair; }
+.grow .gport.in.on { border-color: var(--accent-2); background: var(--accent-2); }
+.grow.gdrop { background: var(--accent-soft); }
+.grow.none { color: var(--faint); font-style: italic; }
+.grow.more .link { font: 11.5px var(--mono); }
+.gfield { flex: none; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gfield.opt { color: var(--muted); }
+.gval { margin-left: auto; min-width: 0; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grow.linked .gval { color: var(--accent-2); }
+.grow.fixed .gval { color: var(--str); }
+.gtools { position: absolute; right: 10px; top: 10px; display: flex; gap: 4px; align-items: center; z-index: 3; }
+.gzoom { font: 11px var(--mono); color: var(--muted); min-width: 38px; text-align: center; }
+.gempty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; font-size: 13px; }
+.gside { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; min-height: 0; }
+.ginsp { overflow: auto; min-height: 0; }
+.ginsp .two { grid-template-columns: 1fr; gap: 6px; }
+.ginsp .frow { grid-template-columns: minmax(0, 1fr) 118px; }
+.ginsp .frow > :nth-child(3) { grid-column: 1 / -1; }
+.ghow { margin: 0; padding: 12px 14px 14px 32px; display: grid; gap: 8px; color: var(--text-2); font-size: 12.5px; }
+.gcode > summary { cursor: pointer; list-style: none; border-bottom: 0; }
+.gcode > summary::-webkit-details-marker { display: none; }
+.gcode[open] > summary { border-bottom: 1px solid var(--line); }
+.gcode pre.code { max-height: 220px; }
+@media (max-width: 1320px) { .gedit { grid-template-columns: 200px minmax(0, 1fr) 290px; } }
+@media (max-width: 1100px) { .gedit { grid-template-columns: 1fr; height: auto; } .gcanvas { height: 60vh; } .gpal { max-height: 260px; } }
 
 /* Flows and endpoints */
 .listbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
@@ -394,7 +460,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translate(-50%, 16px); background: var(--panel-3); border: 1px solid var(--line-2); color: var(--text); padding: 8px 14px; border-radius: 8px; font-size: 12.5px; opacity: 0; transition: opacity .18s, transform .18s; pointer-events: none; z-index: 30; box-shadow: var(--shadow); }
 #toast.on { opacity: 1; transform: translate(-50%, 0); }
 
-@media (max-width: 1180px) { .detail, .split, .editor { grid-template-columns: 1fr; } .preview { position: static; } }
+@media (max-width: 1180px) { .detail, .split { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   html, body { height: auto; }
   .app { display: block; height: auto; }
@@ -762,7 +828,10 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     schedule()
   }
 
-  // The flow editor: a flow as a spec, which the view saves, runs and writes as code
+  // The flow editor: a flow as a spec, drawn as a graph to build by dragging. Each step is a node, and a line from
+  // one step to another's field passes it what the first returned. Steps run in an order those lines allow, and
+  // otherwise left to right, so moving a step can change its number
+  var NW = 248, HEAD = 50, ROW = 26, MAXROWS = 8
   function startEditing(name) {
     var existing = name && catalog.flows.filter(function (f) { return f.name === name && f.editable })[0]
     draft = existing
@@ -772,18 +841,23 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   }
   function endpointInfo(name) { return catalog.endpoints.filter(function (e) { return e.name === name })[0] }
   function isRef(value) { return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && value.$ref ? value : null }
-  // A field that takes an id gets it from the latest earlier step about that kind of thing, like projectId from projects.create
+  // A field that takes an id gets it from the latest earlier step that makes that kind of thing, like projectId from
+  // projects.create, or failing that the latest about it, like projects.get, which returns the project
   function defaultsFor(index, endpoint) {
     var input = {}
     var info = endpointInfo(endpoint)
     if (!info) return input
     var wanted = (info.takes || []).slice()
     info.fields.forEach(function (field) { if (field.idLike && field.kind && !wanted.some(function (t) { return t.field === field.name })) wanted.push({ field: field.name, kind: field.kind }) })
-    wanted.forEach(function (t) {
+    var latest = function (kind, about) {
       for (var j = index - 1; j >= 0; j--) {
         var earlier = endpointInfo(draft.spec.steps[j].endpoint)
-        if (earlier && ((earlier.makes || []).indexOf(t.kind) !== -1 || earlier.resource === t.kind)) { input[t.field] = { $ref: { step: j + 1, path: ['id'] } }; return }
+        if (earlier && (about ? earlier.resource === kind : (earlier.makes || []).indexOf(kind) !== -1)) return j + 1
       }
+    }
+    wanted.forEach(function (t) {
+      var from = latest(t.kind, false) || latest(t.kind, true)
+      if (from) input[t.field] = { $ref: { step: from, path: ['id'] } }
     })
     return input
   }
@@ -795,10 +869,120 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
         if (step.as) out.as = step.as
         if (step.expect && step.expect !== 'any') out.expect = step.expect
         if (step.input && Object.keys(step.input).length) out.input = step.input
+        if (step.at) out.at = { x: Math.round(step.at.x), y: Math.round(step.at.y) }
         return out
       }),
     }
   }
+
+  // References, wherever they are in a step's input
+  function refsIn(value, visit) {
+    var r = isRef(value)
+    if (r) return visit(r)
+    if (value && typeof value === 'object') Object.keys(value).forEach(function (k) { refsIn(value[k], visit) })
+  }
+  function hasRefTo(value, n) { var found = false; refsIn(value, function (r) { if (r.$ref.step === n) found = true }); return found }
+  // Whether step a takes, directly or through others, from step b
+  function dependsOn(a, b) {
+    var steps = draft.spec.steps, seen = []
+    var walk = function (s) {
+      if (seen.indexOf(s) !== -1) return false
+      seen.push(s)
+      var found = false
+      refsIn(s.input, function (r) { var from = steps[r.$ref.step - 1]; if (from && (from === b || walk(from))) found = true })
+      return found
+    }
+    return walk(a)
+  }
+  // Puts the steps in the order they run: each after the steps it takes from, and otherwise left to right
+  function reorder() {
+    var steps = draft.spec.steps
+    var deps = steps.map(function (s) { var d = []; refsIn(s.input, function (r) { var from = steps[r.$ref.step - 1]; if (from && d.indexOf(from) === -1) d.push(from) }); return d })
+    var order = [], left = steps.slice()
+    while (left.length) {
+      var ready = left.filter(function (s) { return deps[steps.indexOf(s)].every(function (d) { return order.indexOf(d) !== -1 }) })
+      if (!ready.length) ready = left.slice()
+      ready.sort(function (a, b) { return a.at.x - b.at.x || a.at.y - b.at.y })
+      order.push(ready[0])
+      left.splice(left.indexOf(ready[0]), 1)
+    }
+    var number = steps.map(function (s) { return order.indexOf(s) + 1 })
+    steps.forEach(function (s) { refsIn(s.input, function (r) { if (number[r.$ref.step - 1]) r.$ref.step = number[r.$ref.step - 1] }) })
+    draft.spec.steps = order
+  }
+  function fieldsOf(step) { var info = endpointInfo(step.endpoint); return info ? info.fields : [] }
+  function rowsShown(step) { var n = fieldsOf(step).length; return n > MAXROWS && !step.open ? MAXROWS : n }
+  function nodeHeight(step) { var n = fieldsOf(step).length; return HEAD + Math.max(1, rowsShown(step)) * ROW + (n > MAXROWS ? ROW : 0) + 8 }
+  // Lays steps out in columns, by how many steps come before them through references; all of them, or those not placed
+  function arrange(all) {
+    var steps = draft.spec.steps, depth = [], colY = {}
+    steps.forEach(function (s, i) {
+      var d = 0
+      refsIn(s.input, function (r) { if (r.$ref.step - 1 < i) d = Math.max(d, depth[r.$ref.step - 1] + 1) })
+      depth[i] = d
+    })
+    steps.forEach(function (s, i) {
+      if (s.at && !all) return
+      var y = colY[depth[i]] || 40
+      s.at = { x: 40 + depth[i] * (NW + 90), y: y }
+      colY[depth[i]] = y + nodeHeight(s) + 28
+    })
+  }
+  function portOut(i) { var s = draft.spec.steps[i]; return { x: s.at.x + NW, y: s.at.y + 18 } }
+  function portIn(i, field) {
+    var s = draft.spec.steps[i], k = fieldsOf(s).map(function (f) { return f.name }).indexOf(field)
+    if (k === -1 || k >= rowsShown(s)) k = rowsShown(s)
+    return { x: s.at.x, y: s.at.y + HEAD + k * ROW + ROW / 2 }
+  }
+  function curve(a, b) {
+    var dx = Math.max(40, Math.abs(b.x - a.x) / 2)
+    return 'M' + a.x + ',' + a.y + ' C' + (a.x + dx) + ',' + a.y + ' ' + (b.x - dx) + ',' + b.y + ' ' + b.x + ',' + b.y
+  }
+
+  // Changes to the flow
+  function addNode(name, at) {
+    if (!endpointInfo(name)) return toast('No endpoint called ' + name)
+    var steps = draft.spec.steps
+    if (!at) {
+      var last = steps.reduce(function (m, s) { return !m || s.at.x > m.at.x ? s : m }, null)
+      at = last ? { x: last.at.x + NW + 90, y: last.at.y } : { x: 40, y: 40 }
+    }
+    var step = { endpoint: name, as: (catalog.actors || ['anyone'])[0], expect: 'any', input: {}, at: { x: Math.round(at.x), y: Math.round(at.y) } }
+    steps.push(step)
+    reorder()
+    // Its id fields take from the nearest step before it that makes that kind of thing
+    step.input = defaultsFor(draft.spec.steps.indexOf(step), name)
+    draft.selected = step
+    changed(true)
+  }
+  function removeNode(step) {
+    var steps = draft.spec.steps, n = steps.indexOf(step) + 1
+    if (!n) return
+    steps.forEach(function (s) { Object.keys(s.input).forEach(function (k) { if (hasRefTo(s.input[k], n)) delete s.input[k] }) })
+    steps.splice(n - 1, 1)
+    steps.forEach(function (s) { refsIn(s.input, function (r) { if (r.$ref.step > n) r.$ref.step-- }) })
+    if (draft.selected === step) draft.selected = null
+    changed(true)
+  }
+  function connect(from, to, field) {
+    if (from === to) return toast('A step can’t take from itself')
+    if (dependsOn(from, to)) return toast('That would make a loop: ' + from.endpoint + ' already takes from ' + to.endpoint)
+    to.input[field] = { $ref: { step: draft.spec.steps.indexOf(from) + 1, path: ['id'] } }
+    reorder()
+    draft.selected = to
+    changed(true)
+  }
+  // The field a step dropped on another would best fill: one taking the kind of id the first makes, then any id
+  function bestField(from, to) {
+    var a = endpointInfo(from.endpoint), b = endpointInfo(to.endpoint)
+    if (!a || !b) return null
+    var kinds = a.makes.concat([a.resource])
+    var take = b.takes.filter(function (t) { return kinds.indexOf(t.kind) !== -1 && !isRef(to.input[t.field]) })[0]
+    if (take) return take.field
+    var id = b.fields.filter(function (f) { return f.idLike && to.input[f.name] === undefined })[0]
+    return id ? id.name : null
+  }
+
   // A change to the flow's shape redraws the editor straight away, so nothing acts on controls about to go, and
   // puts focus back where it was
   function changed(structural) {
@@ -810,7 +994,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       render()
       if (key) {
         var again = document.getElementById(key) || document.querySelector('[aria-label="' + key.replace(/"/g, '') + '"]')
-        if (again) { again.focus(); if (range && typeof again.setSelectionRange === 'function') try { again.setSelectionRange(range[0], range[1]) } catch (e) {} }
+        if (again) { again.focus({ preventScroll: true }); if (range && typeof again.setSelectionRange === 'function') try { again.setSelectionRange(range[0], range[1]) } catch (e) {} }
       }
     }
     previewSoon()
@@ -818,137 +1002,320 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   var previewTimer = null
   function previewSoon() { clearTimeout(previewTimer); previewTimer = setTimeout(renderPreview, 250) }
   function renderPreview() {
-    var holder = document.getElementById('preview')
-    if (!holder || !draft) return
-    holder.textContent = ''
+    var pre = document.getElementById('gcode')
+    if (!pre || !draft) return
     var spec = specToSave()
-    var graphBox = add(el('div', { class: 'box' }), add(el('div', { class: 'box-title' }), el('span', {}, 'Preview'), el('span', {}, spec.steps.length + (spec.steps.length === 1 ? ' step' : ' steps'))))
-    var preview = { name: spec.name, preview: true, steps: spec.steps.map(function (step, i) {
-      var after = []
-      Object.keys(step.input || {}).forEach(function (k) { var r = isRef(step.input[k]); if (r && after.indexOf(r.$ref.step) === -1) after.push(r.$ref.step) })
-      return { step: i + 1, endpoint: step.endpoint || '(pick an endpoint)', as: step.as || (catalog.actors || ['anyone'])[0], expect: step.expect || 'any', after: after }
-    }), depth: {}, counts: {}, ms: {}, hits: {}, failures: [] }
-    layout(preview)
-    var g = el('div', { id: 'graph', style: 'max-height:300px' })
-    g.appendChild(spec.steps.length ? drawGraph(preview) : el('div', { class: 'empty-note', style: 'padding:24px 14px' }, 'Add a step to see the flow here'))
-    graphBox.appendChild(g)
-    holder.appendChild(graphBox)
-    var codeBox = add(el('div', { class: 'box' }), add(el('div', { class: 'box-title' }), el('span', {}, 'As code'), el('span', {}, 'for a test')))
-    var pre = el('pre', { class: 'code' }, '…')
-    codeBox.appendChild(pre)
-    holder.appendChild(codeBox)
     if (!spec.steps.length || !spec.name) { pre.textContent = spec.name ? '// Add a step' : '// Name the flow'; return }
     post('/flows/code', { spec: spec }).then(function (r) { pre.textContent = r.code }, function (error) { pre.textContent = '// ' + error.message })
   }
+
   function renderEditor(main) {
     if (!draft) startEditing(null)
+    arrange(false)
     main.textContent = ''
-    var page = el('div', { class: 'page' })
+    var page = el('div', { class: 'page wide' })
     main.appendChild(page)
-    add(page, el('h1', {}, draft.original ? 'Edit a flow' : 'New flow'), el('p', { class: 'lede' }, 'A journey through the app: each step calls an endpoint as an actor. Fields you leave made up come from the schema, fresh each run, and a field can take what an earlier step returned.'))
-    var editor = el('div', { class: 'editor' })
-    var left = el('div', { style: 'min-width:0' })
-    var nameLabel = el('label', { class: 'field-label', for: 'flowname' }, 'Name')
-    var name = el('input', { class: 'input name', id: 'flowname', placeholder: 'like: share a project with a colleague', value: draft.spec.name, autocomplete: 'off' })
-    name.addEventListener('input', function () { draft.spec.name = name.value; changed(false) })
-    add(left, nameLabel, name)
-    var actors = catalog.actors || ['anyone']
-    draft.spec.steps.forEach(function (step, i) { left.appendChild(stepCard(step, i, actors)) })
-    // Adding a step: pick its endpoint from a searchable list
-    var add1 = el('div', { class: 'addstep' })
-    var pick = el('input', { class: 'input', list: 'endpoint-list', placeholder: draft.spec.steps.length ? 'Add a step: search endpoints' : 'First step: search endpoints, like projects.create', 'aria-label': 'Endpoint for a new step', value: draft.pending || '' })
-    var listEl = el('datalist', { id: 'endpoint-list' })
-    catalog.endpoints.forEach(function (e) { listEl.appendChild(el('option', { value: e.name })) })
-    var addBtn = el('button', { class: 'btn', type: 'button' }, 'Add step')
-    var addStep = function () {
-      var value = pick.value.trim()
-      if (!endpointInfo(value)) { toast(value ? 'No endpoint called ' + value : 'Pick an endpoint first'); return }
-      var index = draft.spec.steps.length
-      draft.spec.steps.push({ endpoint: value, as: (catalog.actors || ['anyone'])[0], expect: 'any', input: defaultsFor(index, value) })
-      pick.value = ''
-      draft.pending = ''
-      changed(true)
-      var next = document.querySelector('.addstep input')
-      if (next) next.focus()
-    }
-    addBtn.onclick = addStep
-    pick.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addStep() } })
-    // Picking from the list adds the step straight away; typing waits for Enter
-    pick.addEventListener('input', function (e) {
-      draft.pending = pick.value
-      if (e.inputType === 'insertReplacementText' && endpointInfo(pick.value.trim())) addStep()
-    })
-    add(add1, pick, addBtn, listEl)
-    left.appendChild(add1)
-    if (draft.errors) left.appendChild(el('div', { class: 'errors', role: 'alert' }, draft.errors))
-    var bar = el('div', { class: 'editbar' })
-    var save = el('button', { class: 'btn', type: 'button' }, 'Save')
-    var saveRun = el('button', { class: 'btn primary', type: 'button' }, 'Save and run')
-    save.onclick = function () { saveDraft(false) }
-    saveRun.onclick = function () { saveDraft(true) }
-    var copyCode = el('button', { class: 'btn', type: 'button' }, 'Copy as code')
-    copyCode.onclick = function () { post('/flows/code', { spec: specToSave() }).then(function (r) { copy(r.code, 'Code') }, function (error) { toast(error.message) }) }
-    var copyJson = el('button', { class: 'btn', type: 'button' }, 'Copy JSON')
-    copyJson.onclick = function () { copy(JSON.stringify(specToSave(), null, 2), 'Flow as JSON') }
-    var cancel = el('button', { class: 'btn ghost', type: 'button' }, 'Cancel')
-    cancel.onclick = function () { draft = null; go('overview') }
-    add(bar, saveRun, save, copyCode, copyJson, cancel)
+    var actions = [
+      button('Save and run', { class: 'btn primary' }, function () { saveDraft(true) }),
+      button('Save', {}, function () { saveDraft(false) }),
+      button('Copy as code', {}, function () { post('/flows/code', { spec: specToSave() }).then(function (r) { copy(r.code, 'Code') }, function (error) { toast(error.message) }) }),
+      button('Copy JSON', {}, function () { copy(JSON.stringify(specToSave(), null, 2), 'Flow as JSON') }),
+      button('Cancel', { class: 'btn ghost' }, function () { draft = null; go('flows') }),
+    ]
     if (draft.original) {
-      var del = el('button', { class: 'btn danger', type: 'button', style: 'margin-left:auto' }, 'Delete')
-      del.onclick = function () {
+      actions.push(button('Delete', { class: 'btn danger' }, function () {
         if (!confirm('Delete the flow “' + draft.original + '”?')) return
-        post('/flows/delete', { name: draft.original }).then(function () { toast('Deleted'); draft = null; loadCatalog(); go('overview') }, function (error) { toast(error.message) })
-      }
-      bar.appendChild(del)
+        post('/flows/delete', { name: draft.original }).then(function () { toast('Deleted'); draft = null; loadCatalog(); go('flows') }, function (error) { toast(error.message) })
+      }))
     }
-    left.appendChild(bar)
-    editor.appendChild(left)
-    editor.appendChild(el('div', { class: 'preview', id: 'preview' }))
-    page.appendChild(editor)
+    var name = el('input', { class: 'input name', id: 'flowname', placeholder: 'Name it, like: share a project with a colleague', value: draft.spec.name, autocomplete: 'off', 'aria-label': 'Name' })
+    name.addEventListener('input', function () { draft.spec.name = name.value; changed(false) })
+    page.appendChild(add(el('div', { class: 'gtop' }), el('h1', {}, draft.original ? 'Edit a flow' : 'New flow'), name, add.apply(null, [el('div', { class: 'tools' })].concat(actions))))
+    if (draft.errors) page.appendChild(el('div', { class: 'errors', role: 'alert' }, draft.errors))
+    page.appendChild(add(el('div', { class: 'gedit' }), palettePanel(), canvasPanel(), add(el('div', { class: 'gside' }), stepInspector(), codePanel())))
+    drawCanvas()
     setTimeout(renderPreview, 0)
   }
-  function stepCard(step, i, actors) {
-    var info = endpointInfo(step.endpoint)
-    var card = el('div', { class: 'stepcard' + (info ? '' : ' invalid') })
-    var head = el('div', { class: 'stephead' })
-    head.appendChild(el('span', { class: 'n' }, 'STEP ' + String(i + 1).padStart(2, '0')))
+
+  // Endpoints to drag in
+  function palettePanel() {
+    var box = el('div', { class: 'gpal card' })
+    var search = el('input', { class: 'input', type: 'search', placeholder: 'Search endpoints', 'aria-label': 'Search endpoints to add', id: 'gfind', value: draft.find || '', autocomplete: 'off' })
+    var list = el('div', { class: 'gpal-list', 'data-scroll': 'gpal' })
+    var fill = function () {
+      list.textContent = ''
+      var q = (draft.find || '').trim().toLowerCase()
+      var groups = {}
+      catalog.endpoints.filter(function (e) { return endpointMatches(e, q) }).forEach(function (e) { var g = groupOf(e.name); (groups[g] = groups[g] || []).push(e) })
+      Object.keys(groups).sort().forEach(function (g) {
+        list.appendChild(el('div', { class: 'gpal-group' }, g))
+        groups[g].forEach(function (e) {
+          var short = e.name.indexOf(g + '.') === 0 ? e.name.slice(g.length + 1) : e.name
+          var item = el('div', { class: 'gpal-item', role: 'button', tabindex: '0', draggable: 'true', 'aria-label': 'Add ' + e.name, title: e.name + '\\nDrag onto the canvas, or press Enter to add it' })
+          add(item, el('span', { class: 'nm' }, short), e.makes.length ? el('span', { class: 'k makes' }, e.makes[0]) : null, el('span', { class: 'k' }, e.kind === 'read' ? 'R' : 'W'))
+          item.addEventListener('dragstart', function (ev) { ev.dataTransfer.setData('text/x-zodzilla-endpoint', e.name); ev.dataTransfer.setData('text/plain', e.name); ev.dataTransfer.effectAllowed = 'copy' })
+          item.addEventListener('dblclick', function () { addNode(e.name) })
+          item.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); addNode(e.name) } })
+          list.appendChild(item)
+        })
+      })
+      if (!list.childNodes.length) list.appendChild(el('div', { class: 'empty-note', style: 'padding:12px' }, catalog.endpoints.length ? 'No endpoint matches' : 'The view wasn’t given any endpoints'))
+    }
+    search.addEventListener('input', function () { draft.find = search.value; fill() })
+    // Enter adds the first that matches
+    search.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { var first = list.querySelector('.gpal-item'); if (first) { ev.preventDefault(); addNode(first.getAttribute('aria-label').slice(4)) } } })
+    fill()
+    return add(box, add(el('div', { class: 'cardhead' }), el('span', {}, 'Endpoints'), el('span', {}, 'drag one in')), add(el('div', { class: 'gpal-find' }), search), list)
+  }
+
+  // The canvas: steps as nodes, on a plane to pan and zoom
+  function canvasPanel() {
+    var box = el('div', { class: 'gcanvas card', id: 'gcanvas', tabindex: '0', 'aria-label': 'The flow, as a graph' })
+    var world = add(el('div', { class: 'gworld', id: 'gworld' }), el('svg', { class: 'gedges', id: 'gedges', width: 1, height: 1 }))
+    var tools = add(el('div', { class: 'gtools' }),
+      button('−', { class: 'btn small', 'aria-label': 'Zoom out', title: 'Zoom out' }, function () { zoomBy(1 / 1.2) }),
+      el('span', { class: 'gzoom', id: 'gzoom' }),
+      button('+', { class: 'btn small', 'aria-label': 'Zoom in', title: 'Zoom in' }, function () { zoomBy(1.2) }),
+      button('Fit', { class: 'btn small', title: 'Show every step' }, function () { draft.view = null; drawCanvas() }),
+      button('Arrange', { class: 'btn small', title: 'Lay the steps out in the order they run' }, function () { arrange(true); reorder(); draft.view = null; changed(true) }))
+    add(box, world, tools, el('div', { class: 'gempty', id: 'gempty' }, 'Drag an endpoint here to start a flow'))
+    box.addEventListener('dragover', function (e) {
+      if (Array.prototype.indexOf.call(e.dataTransfer.types, 'text/x-zodzilla-endpoint') === -1) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+      box.classList.add('dropping')
+    })
+    box.addEventListener('dragleave', function (e) { if (!box.contains(e.relatedTarget)) box.classList.remove('dropping') })
+    box.addEventListener('drop', function (e) {
+      box.classList.remove('dropping')
+      var name = e.dataTransfer.getData('text/x-zodzilla-endpoint')
+      if (!name) return
+      e.preventDefault()
+      var p = toWorld(e.clientX, e.clientY)
+      addNode(name, { x: p.x - NW / 2, y: p.y - 18 })
+    })
+    box.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || e.target.closest('button, input, select, .gtools')) return
+      var out = e.target.closest('[data-out]'), row = e.target.closest('[data-in]'), node = e.target.closest('.gnode')
+      if (out) return startLink(e, { from: Number(out.getAttribute('data-out')) })
+      if (row && e.target.closest('.gport')) return startLink(e, { to: Number(row.getAttribute('data-in')), field: row.getAttribute('data-field') })
+      if (node) return startMove(e, Number(node.getAttribute('data-step')))
+      startPan(e)
+    })
+    // A trackpad or wheel pans; pinching, or holding ⌘ or Ctrl, zooms
+    box.addEventListener('wheel', function (e) {
+      e.preventDefault()
+      if (e.ctrlKey || e.metaKey) zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.01))
+      else { draft.view.x -= e.deltaX; draft.view.y -= e.deltaY; applyView() }
+    }, { passive: false })
+    box.addEventListener('keydown', function (e) {
+      if (e.target !== box || !draft.selected) return
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeNode(draft.selected) }
+    })
+    return box
+  }
+  function toWorld(cx, cy) {
+    var r = document.getElementById('gcanvas').getBoundingClientRect(), v = draft.view
+    return { x: (cx - r.left - v.x) / v.z, y: (cy - r.top - v.y) / v.z }
+  }
+  function applyView() {
+    var world = document.getElementById('gworld'), v = draft.view
+    if (!world) return
+    world.style.transform = 'translate(' + v.x + 'px,' + v.y + 'px) scale(' + v.z + ')'
+    document.getElementById('gzoom').textContent = Math.round(v.z * 100) + '%'
+  }
+  function zoomAt(cx, cy, factor) {
+    var r = document.getElementById('gcanvas').getBoundingClientRect(), v = draft.view
+    var z = Math.max(0.35, Math.min(1.6, v.z * factor)), px = cx - r.left, py = cy - r.top
+    v.x = px - (px - v.x) * z / v.z
+    v.y = py - (py - v.y) * z / v.z
+    v.z = z
+    applyView()
+  }
+  function zoomBy(factor) { var r = document.getElementById('gcanvas').getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, factor) }
+  // A view that shows every step, no bigger than life size
+  function fitView() {
+    var box = document.getElementById('gcanvas'), steps = draft.spec.steps
+    if (!steps.length) return { x: 0, y: 0, z: 1 }
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    steps.forEach(function (s) { minX = Math.min(minX, s.at.x); minY = Math.min(minY, s.at.y); maxX = Math.max(maxX, s.at.x + NW); maxY = Math.max(maxY, s.at.y + nodeHeight(s)) })
+    var w = box.clientWidth, h = box.clientHeight
+    var z = Math.max(0.35, Math.min(1, (w - 80) / (maxX - minX), (h - 100) / (maxY - minY)))
+    return { x: Math.round((w - (maxX - minX) * z) / 2 - minX * z), y: Math.round(Math.max(56, (h - (maxY - minY) * z) / 2) - minY * z), z: z }
+  }
+  function drawCanvas() {
+    var world = document.getElementById('gworld')
+    if (!world) return
+    if (!draft.view) draft.view = fitView()
+    applyView()
+    Array.prototype.slice.call(world.querySelectorAll('.gnode')).forEach(function (n) { n.remove() })
+    draft.spec.steps.forEach(function (step, i) { world.appendChild(nodeEl(step, i)) })
+    drawEdges()
+    document.getElementById('gempty').hidden = draft.spec.steps.length > 0
+  }
+  function drawEdges(temp) {
+    var svg = document.getElementById('gedges')
+    if (!svg) return
+    svg.textContent = ''
+    var steps = draft.spec.steps
+    steps.forEach(function (s, i) {
+      Object.keys(s.input).forEach(function (k) {
+        var r = isRef(s.input[k])
+        if (!r || !steps[r.$ref.step - 1]) return
+        var hot = draft.selected === s || draft.selected === steps[r.$ref.step - 1]
+        svg.appendChild(el('path', { class: 'gedge' + (hot ? ' hot' : ''), d: curve(portOut(r.$ref.step - 1), portIn(i, k)) }))
+      })
+    })
+    if (temp) svg.appendChild(el('path', { class: 'gedge temp', d: curve(temp.a, temp.b) }))
+  }
+  function nodeEl(step, i) {
+    var info = endpointInfo(step.endpoint), actors = catalog.actors || ['anyone']
+    var node = el('div', { class: 'gnode' + (draft.selected === step ? ' selected' : '') + (info ? '' : ' invalid'), 'data-step': String(i), role: 'group',
+      'aria-label': 'Step ' + (i + 1) + ', ' + step.endpoint, style: 'left:' + step.at.x + 'px;top:' + step.at.y + 'px;width:' + NW + 'px' })
+    var head = add(el('div', { class: 'ghead', title: 'Drag to move. Click to edit' }), el('span', { class: 'gnum' }, String(i + 1)),
+      add(el('div', { class: 'gtitle' }), el('div', { class: 'gname' }, step.endpoint),
+        el('div', { class: 'gsub' }, 'as ' + (step.as || actors[0]) + (step.expect && step.expect !== 'any' ? ' · expects ' + step.expect : ''))),
+      button('×', { class: 'gx', 'aria-label': 'Remove step ' + (i + 1), title: 'Remove' }, function (e) { e.stopPropagation(); removeNode(step) }),
+      el('span', { class: 'gport out', 'data-out': String(i), title: 'Drag onto a field of another step, to pass it what this one returns' }))
+    node.appendChild(head)
+    var fields = fieldsOf(step)
+    if (!fields.length) node.appendChild(el('div', { class: 'grow none' }, info ? 'no input' : 'no endpoint called this'))
+    fields.slice(0, rowsShown(step)).forEach(function (f) {
+      var v = step.input[f.name], r = isRef(v)
+      var shown = r ? '← step ' + r.$ref.step + (r.$ref.path.join('.') === 'id' ? '' : ' › ' + (r.$ref.path.join('.') || 'all')) : v !== undefined ? JSON.stringify(v) : 'made up'
+      node.appendChild(add(el('div', { class: 'grow' + (r ? ' linked' : v !== undefined ? ' fixed' : ''), 'data-in': String(i), 'data-field': f.name, title: f.name + ': ' + f.type + (f.optional ? ', optional' : '') }),
+        el('span', { class: 'gport in' + (r ? ' on' : '') }), el('span', { class: 'gfield' + (f.optional ? ' opt' : '') }, f.name + (f.optional ? '?' : '')), el('span', { class: 'gval' }, shown)))
+    })
+    if (fields.length > MAXROWS) {
+      node.appendChild(add(el('div', { class: 'grow more', 'data-in': String(i), 'data-field': '' }),
+        button(step.open ? 'fewer fields' : (fields.length - MAXROWS) + ' more fields', { class: 'link' }, function (e) { e.stopPropagation(); step.open = !step.open; changed(true) })))
+    }
+    return node
+  }
+
+  // Dragging on the canvas: a step to move it, a port to link two steps, or the plane to pan
+  function track(e, move, up) {
+    var box = document.getElementById('gcanvas')
+    box.setPointerCapture(e.pointerId)
+    var onUp = function (ev) {
+      box.removeEventListener('pointermove', move)
+      box.removeEventListener('pointerup', onUp)
+      box.removeEventListener('pointercancel', onUp)
+      up(ev)
+    }
+    box.addEventListener('pointermove', move)
+    box.addEventListener('pointerup', onUp)
+    box.addEventListener('pointercancel', onUp)
+  }
+  function startMove(e, i) {
+    var step = draft.spec.steps[i], node = e.target.closest('.gnode'), z = draft.view.z
+    var start = { x: e.clientX, y: e.clientY, ax: step.at.x, ay: step.at.y }, moved = false
+    track(e, function (ev) {
+      var dx = (ev.clientX - start.x) / z, dy = (ev.clientY - start.y) / z
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return
+      moved = true
+      node.classList.add('dragging')
+      step.at = { x: Math.round(start.ax + dx), y: Math.round(start.ay + dy) }
+      node.style.left = step.at.x + 'px'
+      node.style.top = step.at.y + 'px'
+      drawEdges()
+    }, function () {
+      if (moved) reorder()
+      draft.selected = step
+      changed(true)
+    })
+  }
+  function startLink(e, end) {
+    var steps = draft.spec.steps
+    var fixed = end.from !== undefined ? portOut(end.from) : portIn(end.to, end.field)
+    var targetAt = function (ev) {
+      var over = document.elementFromPoint(ev.clientX, ev.clientY)
+      if (!over) return null
+      return end.from !== undefined ? over.closest('.grow[data-field]:not(.more)') || over.closest('.gnode') : over.closest('.gnode')
+    }
+    var lit = null
+    track(e, function (ev) {
+      var p = toWorld(ev.clientX, ev.clientY)
+      drawEdges(end.from !== undefined ? { a: fixed, b: p } : { a: p, b: fixed })
+      var t = targetAt(ev)
+      if (t !== lit) { if (lit) lit.classList.remove('gdrop'); lit = t; if (lit) lit.classList.add('gdrop') }
+    }, function (ev) {
+      if (lit) lit.classList.remove('gdrop')
+      var t = targetAt(ev)
+      if (t && end.from !== undefined) {
+        var from = steps[end.from]
+        if (t.hasAttribute('data-field')) return connect(from, steps[Number(t.getAttribute('data-in'))], t.getAttribute('data-field'))
+        var to = steps[Number(t.getAttribute('data-step'))], field = to && bestField(from, to)
+        if (field) return connect(from, to, field)
+        if (to && to !== from) toast('Drop it on the field of ' + to.endpoint + ' it should fill')
+      } else if (t) return connect(steps[Number(t.getAttribute('data-step'))], steps[end.to], end.field)
+      drawEdges()
+    })
+  }
+  function startPan(e) {
+    var box = document.getElementById('gcanvas'), v = draft.view
+    var start = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y }, moved = false
+    box.classList.add('panning')
+    track(e, function (ev) {
+      if (!moved && Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) < 3) return
+      moved = true
+      v.x = start.vx + ev.clientX - start.x
+      v.y = start.vy + ev.clientY - start.y
+      applyView()
+    }, function () {
+      box.classList.remove('panning')
+      // A click on the plane lets go of the step that was picked
+      if (!moved && draft.selected) { draft.selected = null; changed(true) }
+    })
+  }
+
+  // The picked step's settings, or how to build a flow
+  function stepInspector() {
+    var steps = draft.spec.steps, step = draft.selected && steps.indexOf(draft.selected) !== -1 ? draft.selected : null
+    if (!step) {
+      var how = el('ol', { class: 'ghow' })
+      ;['Drag endpoints from the list onto the canvas, or double-click one. Each is a step.',
+        'Drag from a step’s ● on the right onto a field of another step, to pass it what the first one returns.',
+        'Steps run in the order those links need, and otherwise left to right. Their numbers show it.',
+        'Click a step to choose who it runs as, what it must do, and what its other fields are.']
+        .forEach(function (t) { how.appendChild(el('li', {}, t)) })
+      return add(el('aside', { class: 'ginsp card', 'aria-label': 'How to build a flow' }), add(el('div', { class: 'cardhead' }), el('span', {}, 'Building a flow'), el('span', {}, steps.length + (steps.length === 1 ? ' step' : ' steps'))), how)
+    }
+    var i = steps.indexOf(step), info = endpointInfo(step.endpoint), actors = catalog.actors || ['anyone']
+    var box = el('aside', { class: 'ginsp card', 'aria-label': 'Step ' + (i + 1) })
     var endpoint = el('input', { class: 'input', list: 'endpoint-list', value: step.endpoint, 'aria-label': 'Endpoint for step ' + (i + 1) })
+    var options = el('datalist', { id: 'endpoint-list' })
+    catalog.endpoints.forEach(function (e) { options.appendChild(el('option', { value: e.name })) })
     endpoint.addEventListener('change', function () {
       if (!endpointInfo(endpoint.value.trim())) { toast('No endpoint called ' + endpoint.value); endpoint.value = step.endpoint; return }
       step.endpoint = endpoint.value.trim()
       step.input = defaultsFor(i, step.endpoint)
       changed(true)
     })
-    head.appendChild(endpoint)
-    var tools = el('div', { class: 'tools' })
-    var up = el('button', { class: 'icon', type: 'button', title: 'Move up', 'aria-label': 'Move step ' + (i + 1) + ' up', disabled: i === 0 }, '↑')
-    var down = el('button', { class: 'icon', type: 'button', title: 'Move down', 'aria-label': 'Move step ' + (i + 1) + ' down', disabled: i === draft.spec.steps.length - 1 }, '↓')
-    var remove = el('button', { class: 'icon', type: 'button', title: 'Remove', 'aria-label': 'Remove step ' + (i + 1) }, '×')
-    up.onclick = function () { moveStep(i, -1) }
-    down.onclick = function () { moveStep(i, 1) }
-    remove.onclick = function () { removeStep(i) }
-    add(tools, up, down, remove)
-    head.appendChild(tools)
-    card.appendChild(head)
+    box.appendChild(add(el('div', { class: 'stephead' }), el('span', { class: 'n' }, 'STEP ' + String(i + 1).padStart(2, '0')), endpoint, options,
+      add(el('div', { class: 'tools' }), button('×', { class: 'icon', title: 'Remove', 'aria-label': 'Remove step ' + (i + 1) }, function () { removeNode(step) }))))
     var body = el('div', { class: 'stepbody' })
-    var two = el('div', { class: 'two' })
     var as = el('select', { class: 'select', 'aria-label': 'Who step ' + (i + 1) + ' runs as' })
     actors.forEach(function (a) { var o = el('option', { value: a }, 'as ' + a); if (a === (step.as || actors[0])) o.selected = true; as.appendChild(o) })
-    as.addEventListener('change', function () { step.as = as.value; changed(false) })
+    as.addEventListener('change', function () { step.as = as.value; changed(true) })
     var expectSel = el('select', { class: 'select', 'aria-label': 'What step ' + (i + 1) + ' must do' })
     ;[['any', 'expects anything but a crash'], ['success', 'expects success'], ['denied', 'expects denied'], ['not-found', 'expects not found'], ['invalid', 'expects invalid']]
       .forEach(function (x) { var o = el('option', { value: x[0] }, x[1]); if (x[0] === (step.expect || 'any')) o.selected = true; expectSel.appendChild(o) })
-    expectSel.addEventListener('change', function () { step.expect = expectSel.value; changed(false) })
-    add(two, as, expectSel)
-    body.appendChild(two)
+    expectSel.addEventListener('change', function () { step.expect = expectSel.value; changed(true) })
+    add(body, add(el('div', { class: 'two' }), as, expectSel))
     if (info && info.fields.length) {
       var fields = el('div', { class: 'fields' })
       info.fields.forEach(function (field) { fields.appendChild(fieldRow(step, i, field)) })
       body.appendChild(add(el('div'), el('span', { class: 'field-label' }, 'Input'), fields))
-    } else if (info) body.appendChild(el('div', { class: 'muted', style: 'font-size:12px' }, 'Its input is made up from its schema, fresh each run.'))
+    } else if (info) body.appendChild(el('div', { class: 'muted', style: 'font-size:12px' }, 'It takes no input.'))
     else body.appendChild(el('div', { class: 'bad', style: 'font-size:12px' }, 'There’s no endpoint called ' + step.endpoint + ' any more. Pick another.'))
-    card.appendChild(body)
-    return card
+    return add(box, body)
+  }
+  function codePanel() {
+    var box = el('details', { class: 'gcode card' })
+    if (draft.codeOpen) box.open = true
+    box.addEventListener('toggle', function () { draft.codeOpen = box.open; if (box.open) renderPreview() })
+    return add(box, el('summary', { class: 'cardhead' }, 'As code, for a test'), el('pre', { class: 'code', id: 'gcode' }, '…'))
   }
   function fieldRow(step, i, field) {
     var row = el('div', { class: 'frow' })
@@ -967,6 +1334,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     if (mode === 'value') {
       control = el('input', { class: 'input', value: typeof current === 'string' ? current : JSON.stringify(current), placeholder: 'text, or JSON like 42, true or ["a"]', 'aria-label': 'Step ' + (i + 1) + '’s ' + field.name })
       control.addEventListener('input', function () { step.input[field.name] = parseValue(control.value); changed(false) })
+      control.addEventListener('change', function () { changed(true) })
     } else if (mode === 'step') {
       control = el('div', { class: 'fromstep' })
       var from = el('select', { class: 'select', 'aria-label': 'Which step ' + (i + 1) + '’s ' + field.name + ' comes from' })
@@ -976,8 +1344,9 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
         from.appendChild(o)
       }
       var path = el('input', { class: 'input', value: current.$ref.path.join('.'), placeholder: 'id', 'aria-label': 'Where step ' + (i + 1) + '’s ' + field.name + ' is, in what that step returned' })
-      from.addEventListener('change', function () { current.$ref.step = Number(from.value); changed(false) })
+      from.addEventListener('change', function () { current.$ref.step = Number(from.value); changed(true) })
       path.addEventListener('input', function () { current.$ref.path = path.value.split('.').filter(Boolean).map(function (k) { return /^[0-9]+$/.test(k) ? Number(k) : k }); changed(false) })
+      path.addEventListener('change', function () { changed(true) })
       add(control, from, path)
     } else control = el('span', { class: 'muted', style: 'font-size:11.5px' }, 'fresh from the schema each run')
     add(row, label, modeSel, control)
@@ -988,33 +1357,6 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     if (t === '') return ''
     if (/^(-?[0-9]|true$|false$|null$|[[{"])/.test(t)) { try { return JSON.parse(t) } catch (e) {} }
     return text
-  }
-  function moveStep(i, by) {
-    var steps = draft.spec.steps, j = i + by
-    var a = steps[i]; steps[i] = steps[j]; steps[j] = a
-    // References follow the steps they point to, and one that would point forward goes back to made up
-    var map = {}; map[i + 1] = j + 1; map[j + 1] = i + 1
-    steps.forEach(function (step, k) {
-      Object.keys(step.input || {}).forEach(function (f) {
-        var r = isRef(step.input[f])
-        if (!r) return
-        if (map[r.$ref.step]) r.$ref.step = map[r.$ref.step]
-        if (r.$ref.step > k) delete step.input[f]
-      })
-    })
-    changed(true)
-  }
-  function removeStep(i) {
-    draft.spec.steps.splice(i, 1)
-    draft.spec.steps.forEach(function (step, k) {
-      Object.keys(step.input || {}).forEach(function (f) {
-        var r = isRef(step.input[f])
-        if (!r) return
-        if (r.$ref.step === i + 1) delete step.input[f]
-        else if (r.$ref.step > i + 1) r.$ref.step--
-      })
-    })
-    changed(true)
   }
   function saveDraft(andRun) {
     var spec = specToSave()
@@ -1031,7 +1373,6 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       })
     }, function (error) { draft.errors = error.message; changed(true) })
   }
-
 
   // Flows and Endpoints: what the view was given, to read before running it, and how it did after
   var listFilter = { flows: '', endpoints: '', kind: 'all', status: 'all' }
@@ -1423,7 +1764,11 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       add(crumbs, up, el('span', {}, '/'), el('b', {}, openName))
     } else if (pageName === 'check') add(crumbs, home, el('span', {}, '/'), el('b', {}, openName))
     else if (pageName === 'failures') add(crumbs, home, el('span', {}, '/'), el('b', { style: 'font-family:inherit' }, 'Failures'))
-    else add(crumbs, home, el('span', {}, '/'), el('b', { style: 'font-family:inherit' }, draft && draft.original ? 'Edit flow' : 'New flow'))
+    else {
+      var flowsCrumb = el('button', { type: 'button' }, 'Flows')
+      flowsCrumb.onclick = function () { go('flows') }
+      add(crumbs, flowsCrumb, el('span', {}, '/'), el('b', { style: 'font-family:inherit' }, draft && draft.original ? 'Edit flow' : 'New flow'))
+    }
     var holder = document.getElementById('job')
     holder.textContent = ''
     var progress = document.getElementById('progress')
@@ -1611,6 +1956,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
   // Pages
   function render() {
     syncAddress()
+    // The editor takes the whole width, for the canvas
+    document.querySelector('.app').classList.toggle('editing', pageName === 'edit')
     renderTop()
     renderPages()
     renderSide()
@@ -2242,8 +2589,9 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       catalog = c
       order.forEach(function (n) { checks[n].kind = kindOf(n) })
       document.getElementById('q').placeholder = 'Filter ' + num(c.flows.length + c.endpoints.length) + ' checks'
-      // A link straight to a flow's editor arrives before the catalog does
-      if (pageName === 'edit' && draft && draft.wanted) { startEditing(draft.wanted); editorDirty = true }
+      // A link straight to the editor arrives before the catalog does, which it lists and may name a flow from
+      if (pageName === 'edit' && draft && draft.wanted) startEditing(draft.wanted)
+      if (pageName === 'edit') editorDirty = true
       // As does a step added before it, which can't know the actors yet
       if (draft) draft.spec.steps.forEach(function (step) { if (c.actors && c.actors.indexOf(step.as) === -1) { step.as = c.actors[0]; editorDirty = true } })
       if (palette && palette.draw) palette.draw()
