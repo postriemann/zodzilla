@@ -37,6 +37,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./trpc": {
+      "types": "./dist/adapters/trpc.d.ts",
+      "default": "./dist/adapters/trpc.js"
     }
   },
   "publishConfig": {

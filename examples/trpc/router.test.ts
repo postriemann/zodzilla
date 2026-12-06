@@ -1,7 +1,8 @@
 import { test } from 'vitest'
 import * as z from 'zod'
 import { zz } from 'zodzilla'
-import { createCaller, CreateOrder, FindOrder, Order } from './src/router'
+import { fromTrpc } from 'zodzilla/trpc'
+import { appRouter, createCaller, CreateOrder, FindOrder, Order } from './src/router'
 import { handler } from './src/server'
 
 const caller = createCaller({})
@@ -31,3 +32,10 @@ test('POST /trpc/orders.create', () =>
 // orders.discount has a bug on purpose, so this check is expected to fail.
 // Change test.fails to test to see zodzilla's report.
 test.fails('orders.discount', () => zz.trpc(caller.orders.discount, { input: CreateOrder }))
+
+// Every procedure at once, with zodzilla/trpc finding them in the router. orders.discount has its bug, so the
+// whole app is expected to fail; leaving it out, the rest pass. Change test.fails to test to see the report.
+test('every procedure but the buggy one', () =>
+  zz.suite(fromTrpc(appRouter, { include: (path) => path !== 'orders.discount' })))
+
+test.fails('every procedure', () => zz.suite(fromTrpc(appRouter)))
