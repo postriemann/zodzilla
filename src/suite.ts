@@ -2,7 +2,9 @@ import fc from 'fast-check'
 import { type CheckOptions, type Outcome, causedByZod, isCrash, isTrpcError } from './check.js'
 import { type Schema, accepts, issueList, ZodzillaError } from './internal.js'
 import { type InvalidInput, describeInvalid, invalid } from './invalid.js'
-import type { Options } from './options.js'
+import { type Isolation, changes, idLike, mask, Redactor, translate } from './isolation.js'
+import { leaked } from './leaks.js'
+import { mixIn, type Options } from './options.js'
 import { clip } from './requests.js'
 import {
   type Group,
@@ -123,6 +125,8 @@ export interface SuiteOptions extends Options {
    * denied. Default 'any'
    */
   access?: (endpoint: Endpoint, actor: string) => Access
+  /** One tenant attacking another's data. See Isolation */
+  isolation?: Isolation
   /** Caps the whole suite. Each endpoint gets an even share of what's left */
   budgetMs?: number
   /** Keep going after a failure, up to 10 different ones per endpoint. Default true */
@@ -145,8 +149,8 @@ export interface OutcomeCounts {
 export interface EndpointReport {
   name: string
   kind: 'read' | 'write'
-  /** Runs made, and planned, in each pass */
-  runs: { valid: Count; invalid: Count }
+  /** Runs made, and planned, in each pass. `attacker` is the attacker's own pass, with isolation */
+  runs: { valid: Count; invalid: Count; attacker?: Count }
   /** What each actor's calls classified as */
   outcomes: Record<string, OutcomeCounts>
   /** Why it made fewer runs than planned, if it did */
@@ -181,6 +185,8 @@ export async function suite(endpoints: readonly Endpoint[], options: SuiteOption
     context,
   }))
   if (!actors.length) throw new ZodzillaError('actors needs at least one actor')
+  const redactor = new Redactor()
+  const isolation = options.isolation && (await isolate(options.isolation, actors, redactor))
   // A replay that names some of the endpoints runs just those
   const named = endpoints.filter((endpoint) => fromEnvironment(endpoint.name, {}).replay)
   const selected = named.length ? named : endpoints
@@ -191,12 +197,12 @@ export async function suite(endpoints: readonly Endpoint[], options: SuiteOption
       options.budgetMs === undefined
         ? undefined
         : Date.now() + (started + options.budgetMs - Date.now()) / (selected.length - i)
-    const { report, groups } = await checkEndpoint(endpoint, options, { actors, callSite, deadline })
+    const { report, groups } = await checkEndpoint(endpoint, options, { actors, callSite, deadline, isolation })
     reports.push(report)
     if (groups.length) found.push({ endpoint, groups })
   }
   const report: SuiteReport = { passed: !found.length, durationMs: Date.now() - started, endpoints: reports }
-  if (found.length) throw suiteFailure(found, selected.length, reports)
+  if (found.length) throw suiteFailure(found, selected.length, reports, redactor)
   return report
 }
 
@@ -204,6 +210,50 @@ interface Run {
   actors: ActorRef[]
   callSite: string[]
   deadline: number | undefined
+  isolation: Isolated | undefined
+}
+
+/** Isolation settings checked, with the victim's ids and secrets as of the last seed */
+interface Isolated extends Isolation {
+  attackerRef: ActorRef
+  /** The victim's ids and secrets, as of the last seed */
+  victimNow: { ids: unknown[]; secrets: string[] }
+  /** Runs seed, then reads the victim's ids and secrets again */
+  reseed: () => Promise<{ ids: unknown[]; secrets: string[] }>
+}
+
+// The victim's ids go into id-like fields this much of the time: with a handful of ids of different kinds, the
+// right one turns up in about one run in 20, and made-up ids still make up most of the rest
+const FOREIGN_SHARE = 0.25
+
+/** Checks isolation's actors, seeds, and reads the victim's ids and secrets */
+async function isolate(isolation: Isolation, actors: ActorRef[], redactor: Redactor): Promise<Isolated> {
+  const names = actors.map((actor) => actor.name)
+  for (const role of ['attacker', 'victim'] as const) {
+    if (!names.includes(isolation[role])) {
+      throw new ZodzillaError(
+        `isolation.${role} is '${isolation[role]}', which isn't one of the actors: ${names.join(', ')}`,
+      )
+    }
+  }
+  if (isolation.attacker === isolation.victim)
+    throw new ZodzillaError('isolation needs an attacker and a victim who differ')
+  const isolated: Isolated = {
+    ...isolation,
+    attackerRef: actors.find((actor) => actor.name === isolation.attacker)!,
+    victimNow: { ids: [], secrets: [] },
+    reseed: async () => {
+      await isolation.seed?.()
+      isolated.victimNow = {
+        ids: [...((await isolation.foreignIds?.()) ?? [])],
+        secrets: [...((await isolation.secrets?.()) ?? [])],
+      }
+      redactor.add(isolated.victimNow.secrets)
+      return isolated.victimNow
+    },
+  }
+  await isolated.reseed()
+  return isolated
 }
 
 /** What a call did, with a response's body read, for reports */
@@ -212,6 +262,8 @@ interface Called {
   classification: Classification
   /** The body of a response the call returned */
   text?: string
+  /** The headers of a response the call returned */
+  headers?: Record<string, string>
 }
 
 async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef): Promise<Called> {
@@ -226,8 +278,13 @@ async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef): Prom
   // Read from a copy, so a classifier or the caller can still read the response itself
   const response = outcome.value
   const text = await (typeof response.clone === 'function' ? response.clone() : response).text().catch(() => '')
-  return { outcome, classification, text }
+  const headers = response.headers ? Object.fromEntries(response.headers) : {}
+  return { outcome, classification, text, headers }
 }
+
+/** What came back from a call, to look in for secrets */
+const cameBack = ({ outcome, text, headers }: Called) =>
+  outcome.threw ? outcome.error : text !== undefined ? { text, headers } : outcome.value
 
 /** What a call gave back, as notes for a report */
 function gaveBack({ outcome, text }: Called): Note[] {
@@ -254,10 +311,22 @@ const newCounts = (): OutcomeCounts => ({ success: 0, denied: 0, notFound: 0, in
 async function checkEndpoint(
   endpoint: Endpoint,
   options: SuiteOptions,
-  { actors, callSite, deadline }: Run,
+  { actors, callSite, deadline, isolation }: Run,
 ): Promise<{ report: EndpointReport; groups: readonly Group[] }> {
   const { name } = endpoint
   const merged = { ...options, ...endpoint.options }
+  // Generation options with the victim's ids mixed into id-like fields
+  const making = (ids: unknown[]) =>
+    isolation && ids.length
+      ? {
+          ...merged,
+          overrides: [...(merged.overrides ?? []), mixIn(isolation.idLike ?? idLike, ids, { share: FOREIGN_SHARE })],
+        }
+      : merged
+  const attacker = isolation?.attackerRef
+  // Where calls can change data, the attacker gets a pass of its own, so the victim's snapshot sees only its calls
+  const ownPass = attacker !== undefined && (endpoint.kind ?? 'write') === 'write'
+  const shared = ownPass ? actors.filter((actor) => actor !== attacker) : actors
   const planned = merged.numRuns ?? fc.readConfigureGlobal().numRuns ?? 100
   const environment = fromEnvironment(name, merged)
   const settings: Settings = {
@@ -290,46 +359,70 @@ async function checkEndpoint(
   // The passes still to run share what's left of the endpoint's time
   const passDeadline = (passesLeft: number) =>
     deadline === undefined ? undefined : Date.now() + (deadline - Date.now()) / passesLeft
+  const passes = ownPass ? 3 : 2
+  const goodExamples = examples.filter((e) => accepts(endpoint.input, e))
+
+  /** Throws if the attacker got back one of the victim's secrets that it didn't send itself */
+  const noLeaks = (called: Called, actor: ActorRef, input: unknown) => {
+    if (!isolation || actor !== attacker) return
+    const secret = leaked(isolation.victimNow.secrets, cameBack(called), input)
+    if (secret === undefined) return
+    throw new Verdict(`${name} returned the victim's secret "${mask(secret as string)}" to ${actor.name}`, {
+      notes: gaveBack(called),
+      ...(called.outcome.threw ? { thrown: called.outcome.error } : {}),
+      kind: `leak: ${actor.name}`,
+    })
+  }
+
+  /** Throws if a call on good input crashed, broke what access expects, or leaked */
+  const judge = (called: Called, actor: ActorRef, input: unknown) => {
+    const { kind } = called.classification
+    const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
+    if (kind === 'crash') {
+      throw new Verdict(`${name} crashed on valid input${as(actor)}`, {
+        notes: gaveBack(called),
+        ...thrown,
+        kind: 'crash',
+      })
+    }
+    const expected = access(actor)
+    if (expected === 'denied' && kind === 'success') {
+      throw new Verdict(`${actor.name} was let in to ${name}`, {
+        notes: gaveBack(called),
+        kind: `let-in: ${actor.name}`,
+      })
+    }
+    if (expected === 'allowed' && kind === 'denied') {
+      throw new Verdict(`${actor.name} was turned away from ${name}`, {
+        notes: gaveBack(called),
+        ...thrown,
+        kind: `turned-away: ${actor.name}`,
+      })
+    }
+    noLeaks(called, actor, input)
+  }
 
   try {
-    const goodInputs = valid(endpoint.input, merged)
-    const ran = await runPass(
-      'valid',
-      goodInputs,
-      examples.filter((e) => accepts(endpoint.input, e)),
-      async (value) => {
-        for (const actor of actors) {
-          const called = await callAs(endpoint, value, actor)
-          tallyOutcome(outcomes[actor.name]!, called.classification)
-          const { kind } = called.classification
-          const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
-          if (kind === 'crash') {
-            throw new Verdict(`${name} crashed on valid input${as(actor)}`, {
-              notes: gaveBack(called),
-              ...thrown,
-              kind: 'crash',
-            })
+    let ran: Ran = { runs: 0, interrupted: false }
+    if (shared.length) {
+      ran = await runPass(
+        'valid',
+        valid(endpoint.input, making(isolation?.victimNow.ids ?? [])),
+        goodExamples,
+        async (value) => {
+          for (const actor of shared) {
+            const called = await callAs(endpoint, value, actor)
+            tallyOutcome(outcomes[actor.name]!, called.classification)
+            judge(called, actor, value)
           }
-          const expected = access(actor)
-          if (expected === 'denied' && kind === 'success') {
-            throw new Verdict(`${actor.name} was let in to ${name}`, {
-              notes: gaveBack(called),
-              kind: `let-in: ${actor.name}`,
-            })
-          }
-          if (expected === 'allowed' && kind === 'denied') {
-            throw new Verdict(`${actor.name} was turned away from ${name}`, {
-              notes: gaveBack(called),
-              ...thrown,
-              kind: `turned-away: ${actor.name}`,
-            })
-          }
-        }
-      },
-      shown,
-      { ...settings, deadline: passDeadline(2) },
-      found,
-    )
+        },
+        shown,
+        { ...settings, deadline: passDeadline(passes) },
+        found,
+      )
+    } else {
+      report.runs.valid.planned = 0
+    }
     report.runs.valid.ran = ran.runs
 
     let badRan: Ran = { runs: 0, interrupted: false }
@@ -351,6 +444,7 @@ async function checkEndpoint(
         async (bad) => {
           const called = await callAs(endpoint, bad.value, actor)
           tallyOutcome(outcomes[actor.name]!, called.classification)
+          noLeaks(called, actor, bad.value)
           const c = called.classification
           if (c.kind === 'invalid' || c.kind === 'denied') return
           const notes: Note[] = [['why bad', issueList(bad.issues)], ...gaveBack(called)]
@@ -365,15 +459,27 @@ async function checkEndpoint(
           })
         },
         (bad) => shown(bad.value),
-        { ...settings, deadline: passDeadline(1) },
+        { ...settings, deadline: passDeadline(passes - 1) },
         found,
       )
       report.runs.invalid.ran = badRan.runs
     }
-    if (ran.interrupted || badRan.interrupted) {
+
+    let attackerRan: Ran = { runs: 0, interrupted: false }
+    if (ownPass) {
+      attackerRan = await attack(
+        endpoint,
+        isolation!,
+        { making, goodExamples, shown, settings: { ...settings, deadline: passDeadline(1) }, found, outcomes, judge },
+        deadline,
+      )
+      report.runs.attacker = { ran: attackerRan.runs, planned }
+    }
+    if (ran.interrupted || badRan.interrupted || attackerRan.interrupted) {
+      const attackerPart = ownPass ? `, ${attackerRan.runs} of ${planned} as the attacker,` : ''
       report.partial =
-        `ran ${ran.runs} of ${planned} good inputs and ${badRan.runs} of ${report.runs.invalid.planned} bad ` +
-        'ones before running out of time'
+        `ran ${ran.runs} of ${report.runs.valid.planned} good inputs${attackerPart} and ${badRan.runs} of ` +
+        `${report.runs.invalid.planned} bad ones before running out of time`
     }
   } catch (error) {
     // Input zodzilla can't make skips this endpoint, not the suite
@@ -384,13 +490,115 @@ async function checkEndpoint(
   return { report, groups: found.all }
 }
 
+/**
+ * The attacker's own pass on an endpoint that can write: on freshly seeded data, the same inputs as the other
+ * actors got, with the victim's ids mixed in. If the victim's snapshot changed by the end, it replays the pass
+ * call by call, seeding before each, to find and simplify the first call that changes it
+ */
+async function attack(
+  endpoint: Endpoint,
+  isolation: Isolated,
+  pass: {
+    making: (ids: unknown[]) => Options
+    goodExamples: unknown[]
+    shown: (value: unknown) => { input: unknown; rows: Note[]; pin: string }
+    settings: Settings
+    found: Failures
+    outcomes: Record<string, OutcomeCounts>
+    judge: (called: Called, actor: ActorRef, input: unknown) => void
+  },
+  deadline: number | undefined,
+): Promise<Ran> {
+  const { name } = endpoint
+  const { attackerRef: attacker, victim } = isolation
+  const { settings, found } = pass
+  const fresh = await isolation.reseed()
+  const inputs = valid(endpoint.input, pass.making(fresh.ids))
+  const before = await isolation.snapshot()
+  const ran = await runPass(
+    'attacker',
+    inputs,
+    pass.goodExamples,
+    async (value) => {
+      const called = await callAs(endpoint, value, attacker)
+      tallyOutcome(pass.outcomes[attacker.name]!, called.classification)
+      pass.judge(called, attacker, value)
+    },
+    pass.shown,
+    settings,
+    found,
+  )
+  const changed = changes(before, await isolation.snapshot())
+  if (!changed.length && settings.replay?.pass !== 'isolation') return ran
+
+  // Inputs were made with the ids of the seed before the pass. A reseed may make new ones, so each input gets
+  // the new ids, in the same places
+  const now = (value: unknown) => translate(value, fresh.ids, isolation.victimNow.ids)
+  let previous: unknown
+  const culprit = await runPass(
+    'isolation',
+    inputs,
+    [],
+    async (value) => {
+      if (isolation.seed) await isolation.reseed()
+      const start = isolation.seed || previous === undefined ? await isolation.snapshot() : previous
+      await callAs(endpoint, now(value), attacker)
+      const end = (previous = await isolation.snapshot())
+      const lines = changes(start, end)
+      if (lines.length) {
+        throw new Verdict(`${attacker.name}'s call to ${name} changed ${victim}'s data`, {
+          notes: lines.map((line, i): Note => [i ? '' : 'changed', line]),
+          kind: 'changed-victim',
+        })
+      }
+    },
+    (value) => pass.shown(now(value)),
+    { ...settings, deadline },
+    found,
+  )
+  if (changed.length && !found.has('isolation') && !found.full) {
+    // No one call changed it again on its own: without a seed to start from, a call that makes the same change
+    // twice changes nothing the second time. Report the pass as a whole
+    const why = isolation.seed
+      ? culprit.interrupted
+        ? 'and time ran out before finding which call did it'
+        : 'but no one call did it again on its own'
+      : "and without isolation.seed, zodzilla can't put the data back to find which call did it"
+    const failure = new CheckFailure(
+      [
+        `${attacker.name}'s calls to ${name} changed ${victim}'s data, ${why}`,
+        '',
+        ...changed.map((line, i) => `  ${(i ? '' : 'changed').padEnd(16)} ${line}`),
+      ].join('\n'),
+      'isolation',
+      undefined,
+      '',
+    )
+    found.add({ pass: 'isolation', signature: 'changed-victim', failure, location: settings.callSite, runs: 1 })
+  }
+  return ran
+}
+
 /** One CheckFailure for everything a suite found, endpoint by endpoint, with what ran short or was skipped */
 function suiteFailure(
   found: { endpoint: Endpoint; groups: readonly Group[] }[],
   total: number,
   reports: EndpointReport[],
+  redactor: Redactor,
 ): CheckFailure {
-  const groups = found.flatMap((f) => f.groups)
+  // Secrets are masked everywhere: in the report, and in every field a test runner might print
+  const clean = (failure: CheckFailure) => {
+    const copy = new CheckFailure(
+      redactor.text(failure.message),
+      failure.pass,
+      redactor.value(failure.input),
+      failure.replay,
+      redactor.value(failure.thrown),
+    )
+    copy.stack = redactor.text(failure.stack ?? '')
+    return copy
+  }
+  const groups = found.flatMap((f) => f.groups).map((group) => ({ ...group, failure: clean(group.failure) }))
   const first = groups[0]!
   const sections = [
     `${found.length} of ${total} endpoint${total === 1 ? '' : 's'} failed`,

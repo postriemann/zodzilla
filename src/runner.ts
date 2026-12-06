@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { ZodzillaError } from './internal.js'
 
-export type Pass = 'valid' | 'invalid' | 'auth' | 'sequence'
+export type Pass = 'valid' | 'invalid' | 'auth' | 'sequence' | 'attacker' | 'isolation'
 
 /** Thrown when a check finds an input the code mishandles. The message is the report; the fields are for tooling */
 export class CheckFailure extends Error {
@@ -447,7 +447,7 @@ export function parseReplay(token: string | undefined): Replay | undefined {
   const [pass, seed, ...path] = token.split(':')
   const steps = path.every((step) => /^\d+(\*\d+)?$/.test(step))
   if (
-    (pass !== 'valid' && pass !== 'invalid' && pass !== 'auth' && pass !== 'sequence') ||
+    !['valid', 'invalid', 'auth', 'sequence', 'attacker', 'isolation'].includes(pass!) ||
     !seed ||
     !/^-?\d+$/.test(seed) ||
     !path.length ||
@@ -455,7 +455,7 @@ export function parseReplay(token: string | undefined): Replay | undefined {
   ) {
     throw new ZodzillaError(`replay should be copied from a failure report, like 'valid:1234:0:0'; got '${token}'`)
   }
-  return { pass, seed: Number(seed), path: expandPath(path) }
+  return { pass: pass as Pass, seed: Number(seed), path: expandPath(path) }
 }
 
 // A fast-check path is one step per run and shrink. After many shrinks it's mostly runs of the same step,

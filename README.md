@@ -511,6 +511,7 @@ Each endpoint keeps going after a failure, up to 10 different ones, so you see t
 | Option                                       | What it's for                                                                                                                          |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `actors`, `access`                           | Who calls are made as, and what each may do. See [Actors and access](#actors-and-access)                                               |
+| `isolation`                                  | One tenant attacking another. See [Tenants and isolation](#tenants-and-isolation)                                                      |
 | `budgetMs`                                   | Caps the whole suite. Each endpoint gets an even share of the time that's left, so one that finishes early leaves its time to the rest |
 | `collect`                                    | `false` stops each endpoint at its first failure. Default `true`                                                                       |
 | `numRuns`, `seed`, `maxShrinks`, `overrides` | As for `zz.check`, for every endpoint                                                                                                  |
@@ -541,6 +542,48 @@ Every good input goes to every actor, so the suite makes as many inputs as `zz.c
 - `'any'`, the default: either is fine. Use it where permission depends on the input, like who owns the record.
 
 Bad input goes to one actor, the first that's `'allowed'`, since turning bad input away rarely depends on who's asking.
+
+### Tenants and isolation
+
+The bug that matters most in a multi-tenant app is one tenant reading or changing another's data. `isolation` hunts for it: zodzilla calls your endpoints as one tenant, the attacker, with the other tenant's ids mixed into its input, and checks the other tenant, the victim, comes out untouched:
+
+```ts
+let globex = await seedBothTenants() // your test data
+
+zz.suite(endpoints, {
+  actors: { 'acme-admin': acmeAdmin, 'globex-admin': globexAdmin },
+  isolation: {
+    attacker: 'acme-admin',
+    victim: 'globex-admin',
+    seed: async () => void (globex = await seedBothTenants()),
+    snapshot: () => db.query('select * from orders join notes using (order_id) where tenant = $1', ['globex']),
+    secrets: () => globex.customerNames,
+    foreignIds: () => [...globex.orderIds, ...globex.noteIds],
+  },
+})
+```
+
+It checks three things:
+
+- **Their ids.** `foreignIds` go into the attacker's id-like fields a quarter of the time: a field called `id`, or ending in `Id` or `_id`, or a string in an id format like a UUID or a CUID. `idLike` takes a function, like an override's, to pick them yourself. A quarter finds a bug that needs the right kind of id in one field in about 20 runs, even with a handful of ids to choose from.
+- **Their secrets.** Everything the attacker gets back, whether returned, thrown or in a response, must not contain any of `secrets`, like the victim's customer names, unless the attacker sent it itself. Reports never show a secret: every one is masked, everywhere.
+- **Their data.** On every endpoint that isn't `kind: 'read'`, the attacker gets a pass of its own, with the same inputs as the other actors, between two snapshots of the victim's data. If they differ, zodzilla replays the pass one call at a time, running `seed` before each, to find the first call that changes it, and simplifies that.
+
+```
+notes.add returned the victim's secret "Ha••••••••••" to acme-admin
+
+  input            {"orderId":"9a2a271c-7e19-45d5-b337-20580c61cd4d","text":""}
+  returned         {"id":"2b043577-…","tenant":"acme","orderId":"9a2a271c-…","text":"","customer":"Ha••••••••••"}
+
+acme-admin's call to notes.add changed globex-admin's data
+
+  input            {"orderId":"ca7cf939-55c8-4f64-990b-09d02af0ce87","text":""}
+  changed          [1].notes: added {"text":"","by":"acme"}
+```
+
+That's the bug in the [tenants example](examples/tenants): adding a note finds the order by its id alone, without checking whose it is, so one tenant can attach a note to another's order and read the order back.
+
+`seed` puts both tenants' data back as it was. zodzilla runs it before the suite, before each attacker pass, and before each call while it looks for the one that changed the victim's data, and reads `foreignIds` and `secrets` again each time, in case the ids change. Without it, zodzilla can still tell the attacker's calls changed something, but not always which one. `snapshot` should return the victim's data as the victim sees it, in a stable order.
 
 ## Testing functions
 
@@ -773,6 +816,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                                 |
 | `zz.suite(endpoints, options)`    | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                               |
 | `zz.classify(outcome)`            | The default way a suite sorts a call: `success`, `denied`, `not-found`, `invalid`, `refused` or `crash` |
+| `zz.idLike`                       | The default rule for which fields take the victim's ids, to build on                                    |
 | `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                             |
 | `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                                        |
 | `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                            |

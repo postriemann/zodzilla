@@ -149,7 +149,7 @@ Reports never print a secret. Every secret is masked everywhere in a suite's rep
 acme's call to notes.add changed globex's data
 
   input            {"orderId":"3f9d…","text":""}
-  changed          orders[1].notes: 0 items → 1 item
+  changed          [1].notes: added {"text":"","by":"acme"}
 ```
 
 Without `seed`, the replay can't put things back, so it compares each call's snapshot with the one before it. A call that makes the same change again goes unnoticed, so the batch is still reported, without a simplified input.

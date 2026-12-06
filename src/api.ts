@@ -40,3 +40,4 @@ export {
   type SuiteOptions,
   type SuiteReport,
 } from './suite.js'
+export { idLike, type Isolation } from './isolation.js'
