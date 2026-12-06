@@ -304,6 +304,7 @@ Only `method`, `path` and `body` are needed.
 | `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                                             |
 | `headers`      | Headers to send with every request. A function is called for each request, with its `method`, `path` and `body`       |
 | `around`       | Wraps every request. See [Wrapping each call](#wrapping-each-call)                                                    |
+| `captureLogs`  | Hooks up a logger that writes to stdout itself. See [Logs from other loggers](#logs-from-other-loggers)               |
 | `auth`         | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth) |
 | `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                                                 |
 | `replay`       | Rerun just one earlier failure                                                                                        |
@@ -314,7 +315,7 @@ Only `method`, `path` and `body` are needed.
 
 - **Bodies are JSON.** A schema using `z.date()`, `z.bigint()` or `z.map()` can't arrive as JSON, and zodzilla will say so. Use `z.coerce.date()` or `z.iso.datetime()` for dates.
 - **JSON bodies only, for now.** GET requests, query strings and path parameters aren't supported yet.
-- **Your server's error logs are held back.** While a check runs, anything logged with `console.error` is caught rather than printed, so one bug doesn't fill your terminal. The log from the failing request goes in the report.
+- **Your server's error logs are held back.** While a check runs, anything logged with `console.error` or `console.warn` is caught rather than printed, so one bug doesn't fill your terminal. The log from the failing request goes in the report. For a logger that writes to stdout itself, see [Logs from other loggers](#logs-from-other-loggers).
 - **Requests are real.** An endpoint that writes to a database writes a row per request, so point checks at a test database.
 - **Some rules random data won't hit.** A `.refine()` that compares two fields, like a password and its confirmation, almost never holds for made-up values. zodzilla tells you which field, and you can show it how to make good ones. See [Custom values](#custom-values).
 - **In a union, one option zodzilla can't generate doesn't stop the rest.** Whether a strict `.refine()` makes it impossible or it's a `z.custom()` with no override, zodzilla warns once, naming the option, and generates from the other options, so that one goes untested until you give it an override. It only fails when none of the options can be generated.
@@ -345,6 +346,29 @@ Good input must not make it throw. Bad input must make it throw a `ZodError`, or
 | `given: 'parsed'`                       | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
 | `rejects`                               | How it turns bad input away, if not with a `ZodError`: `'throws'` (any error that isn't a crash like a `TypeError`), a function that decides, or `false` to skip bad input |
 | `examples`, `replay`, `numRuns`, `seed` | As for `checkRoute`                                                                                                                                                        |
+
+## Logs from other loggers
+
+Structured loggers like pino write straight to stdout, so zodzilla can't catch what they log, and a report of a 500 can't say what crashed. Hook yours up with `captureLogs`. zodzilla calls it before each request with a `record` function to hand log entries to, and calls the function it returns afterwards to unhook:
+
+```ts
+import { logger } from './logger' // your pino logger
+
+zz.checkRoute(app.fetch, {
+  method: 'POST',
+  path: '/orders',
+  body: CreateOrder,
+  captureLogs: (record) => {
+    const { error } = logger
+    logger.error = ((entry: unknown) => record(entry)) as typeof logger.error
+    return () => {
+      logger.error = error
+    }
+  },
+})
+```
+
+An entry that is an `Error`, or has one in an `err` or `error` field, like pino's `logger.error({ err }, 'request failed')`, goes in the report. So does one that's a line of JSON with an `err` or `error` field, if you record what the logger writes rather than what it's called with.
 
 ## Wrapping each call
 

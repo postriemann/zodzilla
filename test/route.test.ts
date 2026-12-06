@@ -152,6 +152,77 @@ describe('checkRoute fails, with a report', () => {
     expect(firstFrame).toMatch(/lookUpCoupon .*route\.test\.ts/)
   })
 
+  test('a crash logged with console.warn is caught too', async () => {
+    const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => {
+      const { coupon } = c.req.valid('json')
+      if (coupon === undefined) return c.json({}, 201)
+      console.warn(new RangeError(`no coupon called ${coupon}`))
+      return c.json({ error: 'sorry' }, 500)
+    })
+    const error = await failure(checkRoute(app.fetch, post))
+    expect(error.message).toMatch(/\n\nLogged while handling it: RangeError: no coupon called /)
+  })
+
+  describe('captureLogs, for loggers that write to stdout', () => {
+    // Writes JSON lines to stdout, the way pino does, so console capture never sees them
+    const write = (line: string) => process.stdout.write(`${line}\n`)
+    const logger = {
+      error(entry: { err: Error }, msg: string) {
+        const { err } = entry
+        write(JSON.stringify({ level: 50, msg, err: { type: err.name, message: err.message, stack: err.stack } }))
+      },
+    }
+    function findCoupon(code: string) {
+      if (code.trim() === '') throw new RangeError('coupon code is blank')
+    }
+    const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => {
+      const { coupon } = c.req.valid('json')
+      try {
+        if (coupon !== undefined) findCoupon(coupon)
+        return c.json({}, 201)
+      } catch (err) {
+        logger.error({ err: err as Error }, 'request failed')
+        return c.json({ error: 'sorry' }, 500)
+      }
+    })
+
+    test('picks the error out of an entry with an err field, and unhooks after every request', async () => {
+      let hooked = 0
+      const error = await failure(
+        checkRoute(app.fetch, {
+          ...post,
+          captureLogs: (record) => {
+            hooked++
+            const original = logger.error
+            logger.error = (entry) => record(entry)
+            return () => {
+              hooked--
+              logger.error = original
+            }
+          },
+        }),
+      )
+      expect(hooked).toBe(0)
+      expect(error.message).toMatch(/\n\nLogged while handling it: RangeError: coupon code is blank$/)
+      expect(error.stack?.split('\n').find((line) => /^\s+at /.test(line))).toMatch(/findCoupon .*route\.test\.ts/)
+    })
+
+    test('reads an error back out of a JSON line', async () => {
+      const error = await failure(
+        checkRoute(app.fetch, {
+          ...post,
+          captureLogs: (record) => {
+            const original = process.stdout.write
+            process.stdout.write = ((line: string) => (record(line), true)) as typeof process.stdout.write
+            return () => void (process.stdout.write = original)
+          },
+        }),
+      )
+      expect(error.message).toMatch(/\n\nLogged while handling it: RangeError: coupon code is blank$/)
+      expect(error.stack?.split('\n').find((line) => /^\s+at /.test(line))).toMatch(/findCoupon .*route\.test\.ts/)
+    })
+  })
+
   test("when the response doesn't match the response schema", async () => {
     const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) =>
       c.json({ id: 1, units: 'lots' }, 201),

@@ -63,6 +63,13 @@ export interface RouteOptions<S extends Schema> extends Options {
    * `call` sends `request` to the handler, and around must resolve to the Response it gives
    */
   around?: (call: () => Promise<Response>, request: Request) => Promise<Response>
+  /**
+   * Hooks up a logger that console capture can't see, like pino writing straight to stdout. zodzilla calls it
+   * before each request with `record`, to hand log entries to, and calls the function it returns afterwards to
+   * unhook. An Error, or an entry with one in an `err` or `error` field (as an object or a JSON line), goes in
+   * the report
+   */
+  captureLogs?: (record: (entry: unknown) => void) => () => void
   /** Bodies to always try first, like the `always test it` line from an earlier failure */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
@@ -148,8 +155,9 @@ export async function checkRoute<S extends Schema>(
     // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and
     // so the report can show what crashed and where
     const logged: unknown[] = []
-    const consoleError = console.error
-    console.error = (...args: unknown[]) => void logged.push(...args)
+    const { error: consoleError, warn: consoleWarn } = console
+    console.error = console.warn = (...args: unknown[]) => void logged.push(...args)
+    const unhook = options.captureLogs?.((entry) => void logged.push(entry))
     const { around } = options
     try {
       const response = await (around ? around(async () => handler(request), request) : handler(request))
@@ -158,13 +166,15 @@ export async function checkRoute<S extends Schema>(
         return {
           status: response.status,
           text: await response.text(),
-          logged: logged.find((l) => l instanceof Error) ?? logged[0],
+          logged: logged.map(errorIn).find((error) => error !== undefined) ?? logged[0],
         }
       }
     } catch (error) {
       return { error }
     } finally {
       console.error = consoleError
+      console.warn = consoleWarn
+      unhook?.()
     }
     throw new ZodzillaError(
       'around should resolve to the Response from call(), like around: async (call) => { ...; return call() }',
@@ -408,6 +418,27 @@ function badBodies(
     throw error
   }
   return fc.oneof({ weight: 9, arbitrary: rejected }, { weight: 1, arbitrary: notJson })
+}
+
+/** The error in a log entry: the entry itself, or the `err` or `error` field of an object or JSON line, like pino's */
+function errorIn(entry: unknown): Error | undefined {
+  if (entry instanceof Error) return entry
+  const json = typeof entry === 'string' && entry.trimStart().startsWith('{') ? parseJson(entry) : undefined
+  const object = json ? (json.ok ? json.value : undefined) : entry
+  if (typeof object !== 'object' || object === null) return undefined
+  const { err, error } = object as { err?: unknown; error?: unknown }
+  for (const value of [err, error]) {
+    if (value instanceof Error) return value
+    // Serialised, as a JSON logger writes it: { type, message, stack }
+    const { type, name, message, stack } = (value ?? {}) as Record<string, unknown>
+    if (typeof message === 'string') {
+      const revived = new Error(message)
+      revived.name = typeof type === 'string' ? type : typeof name === 'string' ? name : 'Error'
+      revived.stack = typeof stack === 'string' ? stack : `${revived.name}: ${message}`
+      return revived
+    }
+  }
+  return undefined
 }
 
 function exampleBody(example: unknown, schema: Schema): BadBody & { valid: boolean } {
