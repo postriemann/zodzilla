@@ -702,7 +702,7 @@ That's the third bug in the [tenants example](examples/tenants), which no single
 
 The report says how far calls got: `pastNotFound` is the share of good calls that didn't stop at "not found", as single calls and in runs, for each endpoint and for the suite, leaving out the attacker, which means to miss. On the tenants example with two admins, 20% of calls got past "not found" as single calls, and about 82% in runs, with reads going from none to about 70%.
 
-Runs are on when some endpoint makes a kind of id without taking one, like `orders.create`, and another takes it. `sequences: false` turns them off, and `sequences: { maxSteps }` caps a run's length, 10 by default. For hand-picked steps, see [sequences](#getting-past-not-found-with-sequences) with `zz.sequence`.
+Runs use the same [id pool](#ids-with-no-setup) as flows, so a field no name links to anything, but that holds an id, also gets ids earlier calls made. `idPool: false` turns off every way ids pass from one call to the next. Runs are on when some endpoint makes a kind of id without taking one, like `orders.create`, and another takes it. `sequences: false` turns them off, and `sequences: { maxSteps }` caps a run's length, 10 by default. For hand-picked steps, see [sequences](#getting-past-not-found-with-sequences) with `zz.sequence`.
 
 ### Tenants and isolation
 
@@ -802,7 +802,7 @@ The function runs once, when the flow is defined, and steps run in the order you
 
 If the fields you fix can't fit the schema, say they break a `.refine()` that compares two fields, `checkFlow` says which step. If a step refers to a step that didn't succeed, or to a field it didn't return, it's skipped with the reason, and the flow carries on. Skipping isn't a failure, but a step with an `expect` that never ran, in any run, gets a warning, since nothing checked it.
 
-`zz.checkFlow` takes `actors`, `numRuns`, `seed`, `budgetMs`, `examples`, `replay`, `maxShrinks`, `maxFailures`, `offline` and `allowHosts`, as the other checks do, and [stays offline](#staying-offline) by default, as suites do. It resolves to counts for each step: how its calls were sorted, and how often it was skipped, and why.
+`zz.checkFlow` takes `actors`, `numRuns`, `seed`, `budgetMs`, `examples`, `replay`, `maxShrinks`, `maxFailures`, `offline` and `allowHosts`, as the other checks do, and `idPool` and `invalidAt`, below. It [stays offline](#staying-offline) by default, as suites do. It resolves to counts for each step: how its calls were sorted, and how often it was skipped, and why.
 
 ### Reading a flow's report
 
@@ -831,6 +831,60 @@ A failing run simplifies in two stages. First, steps come out, latest first, eac
 
 That's the first bug in the [flows example](examples/flows). The second lets another tenant read a document, which the last step catches.
 
+### Ids with no setup
+
+A field the flow leaves to the schema, that looks like it holds an id, gets one an earlier step returned. So `step(getDocument, {})` usually reads a document the flow made, with no reference written:
+
+- **What goes in the pool.** Every id in what a step returned: a string shaped like a UUID or GUID, or a string or number at a key like `id`, `projectId` or `project_id`. Its kind comes from its key: `projectId` is a project, and `id` is what the endpoint is about, or the object it's in.
+- **Which fields draw from it.** Fields `zz.idLike` picks: ones called `id`, or ending in `Id` or `_id`, or in an id format like a UUID. A field whose kind the pool has, like `documentId` once a document's been made, takes one 4 times in 5. Any other id-like field takes a guess, any id of the same type, half the time. The rest of the time it keeps its made-up value, so "not found" still gets tested.
+- **Reports.** The trace says where an id came from: `documentId from step 2`.
+
+`idPool: { share }` changes how often a guess is made, `idPool: { isId: (key, value) => … }` which values are ids, and `idPool: { idLike }` which fields take them. `idPool: false` turns it off. The pool starts empty each run, and what it draws is decided by the plan, so a seed always draws the same way.
+
+A suite's [runs of calls](#getting-past-not-found) use the same pool, so a field no name links to anything, like `target: z.uuid()`, also gets ids earlier calls made.
+
+### Chains
+
+`zz.checkChains(endpoints, options)` makes random chains of calls with no flow written. It works out which endpoints make ids and which take them from their names, as a suite's runs of calls do: `projects.create` returning `{ id }` makes a project, and `projectId` takes one. Each endpoint that takes ids gets runs of its own, ending in a chain that makes what it takes, and every call gets the checks a good one does in a suite. Where names don't say, give endpoints `produces` and `consumes` (see [Getting past "not found"](#getting-past-not-found)).
+
+```ts
+const report = await zz.checkChains(Object.values(endpoints), { actors })
+report.pastNotFound // { singleCalls: 0, chains: 0.705 }
+```
+
+It resolves to how far calls got past "not found", from 0 to 1: for each endpoint, and across the endpoints that take ids, as single calls with made-up ids and in chains. On the [flows example](examples/flows), about 70% of calls that take an id get past "not found" in chains, against none as single calls, or in chains with `idPool: false`. That's how chains find the third bug in the example, a crash in updating a deleted document:
+
+```
+documents.update crashed on valid input, as owner, at step 4
+
+  1. projects.create {"name":" "}   gave "1ca1a526-…"
+  2. documents.upload {"projectId":"1ca1a526-…","title":"","body":""}   gave "9363aaa5-…"
+  3. documents.delete {"documentId":"9363aaa5-…"}
+  4. documents.update {"documentId":"9363aaa5-…","title":""}
+  found            on run 31, then simplified 37 times
+
+Thrown by documents.update: TypeError: Cannot read properties of null (reading 'split')
+```
+
+A chain that fails loses the calls it doesn't need, and tries again once its ids have simplified, since a call that made an id another call drew can only go once that draw has moved on. It takes `actors`, `access`, `maxSteps` (10 by default), `idPool`, `numRuns` (runs for each endpoint that takes ids), `seed`, `budgetMs`, `collect`, `maxShrinks`, `offline` and `allowHosts`.
+
+### Bad input mid-flow
+
+`invalidAt: 'last'` also sends the flow's last step bad input, once the steps before it have run, and `invalidAt: 'each'` does so for every step. It must come back `invalid` or `denied`, even with real state behind it. The bad input breaks one of the schema's rules, as a check's bad input does, and keeps the flow's references wherever they don't touch that rule, so it gets past the lookup to the code that should check the rest:
+
+```
+rename step 2 (documents.rename) took bad input, and succeeded
+
+  1. documents.upload  {"title":" "}   made up: title
+                       success  {"id":"25e65371-…"}
+✗ 2. documents.rename  bad input: {"documentId":"25e65371-…","title":""}   breaks title
+                       success  {"id":"25e65371-…","title":""}, expected invalid or denied
+                       {"documentId":"25e65371-…","title":" "}   made up: title
+                       success  {"id":"25e65371-…","title":" "}
+```
+
+It goes before the step's own input, so it meets the state the steps before it left. The counts give how each step's bad input was sorted, in `badInput`.
+
 ### Plans
 
 A plan is one run of a flow, decided before it starts: each step's input, with the made-up values in it, and references written as `{ "$ref": { "step": 1, "path": ["id"] } }`. It's plain data, so it can be saved, and run against something else:
@@ -847,14 +901,16 @@ const records = await zz.runPlan(plan, async (step, input) => {
 })
 ```
 
-`zz.planFlow` gives plans as a fast-check arbitrary, and the same seed always gives the same plans. `zz.runPlan` runs one with your own `execute(step, input)`, filling in references from earlier steps, and resolves to a record of each step: what it sent, how it was sorted (by `zz.classify`, or your own `classify: (outcome, step) => …`), what it gave back, and how long it took in `ms`, or why it was skipped. Run the same plan against two builds and compare the records. `zz.planToJson` and `zz.planFromJson` write and read plans as JSON, keeping the dates, BigInts, maps, sets and `undefined` that JSON can't carry on its own.
+`zz.planFlow` gives plans as a fast-check arbitrary, and the same seed always gives the same plans. A field that may take an id from the pool is written as `{ "$pool": { "pick": 734, "kind": "project", "otherwise": "…" } }`, and with `invalidAt`, a step has its bad input in `bad`. `zz.runPlan` runs one with your own `execute(step, input, which)`, where `which` is `'good'`, or `'bad'` for bad input, filling in references and draws from the pool from earlier steps, and resolves to a record of each step: what it sent, how it was sorted (by `zz.classify`, or your own `classify: (outcome, step) => …`), what it gave back, and how long it took in `ms`, or why it was skipped. Run the same plan against two builds and compare the records. `zz.planToJson` and `zz.planFromJson` write and read plans as JSON, keeping the dates, BigInts, maps, sets and `undefined` that JSON can't carry on its own.
 
 ### Limits
 
 - Steps run one at a time, in the order they're written. Flows don't try other orders, or calls at the same time, so they won't find a race.
 - The flow's function runs once, so a flow can't branch on what a step returned. Write two flows instead.
 - References are typed from what `zz.endpoint`'s call returns, as far as objects go. Inside an array, or for an endpoint that doesn't say, like those from the adapters, they're untyped.
-- In a plan, a reference is an object with one key, `$ref`. An input of your own with just that key would be read as a reference.
+- In a plan, a reference is an object with one key, `$ref`, and a draw from the pool one with one key, `$pool`. An input of your own with just one of those keys would be read as one.
+- The pool draws by position, so taking a step out can change which id a later step draws. Simplifying allows for this, but a replay token is only good for the code it was made against.
+- Chains get past "not found" when names, or `produces` and `consumes`, say which ids go where. They don't know that a project has to be shared before a colleague can open it, say: write a flow for that.
 
 ## Testing functions
 
@@ -1089,6 +1145,8 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.suite(endpoints, options)`                  | Check every endpoint of an app. See [Fuzz a whole app](#fuzz-a-whole-app)                                                                                  |
 | `zz.flow(name, define)`                         | A journey of calls, where later ones use what earlier ones returned. See [Flows](#flows)                                                                   |
 | `zz.checkFlow(flow, options)`                   | Check a flow                                                                                                                                               |
+| `zz.checkChains(endpoints, options)`            | Check random chains of calls, worked out from names. See [Chains](#chains)                                                                                 |
+| `zz.isId(key, value)`                           | The default rule for which values in what a call returns are ids, for the [id pool](#ids-with-no-setup)                                                    |
 | `zz.endpoint(name, input, call)`                | An endpoint for a flow or a suite, that knows what `call` returns                                                                                          |
 | `zz.gen(arbitrary)`                             | A field of a step's input, made by a fast-check arbitrary                                                                                                  |
 | `zz.planFlow(flow, options)`                    | Plans for runs of a flow, as plain data, from a fast-check arbitrary                                                                                       |

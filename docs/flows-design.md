@@ -2,7 +2,7 @@
 
 A flow is a journey through an app: create a project, upload a document to it, share it, then read the document as someone it was shared with, and as someone it wasn't. Later calls use what earlier calls returned, so they get past "not found" and reach the code behind it. Flows are also the base for a planned tool that runs the same flow against two builds and compares them, so planning a flow is kept apart from running it.
 
-This covers the first four items: explicit flows, plans, shrinking and replay, and reports. The id pool, chains from conventions, and bad input mid-flow come after review, and the last section says how they'd build on what zodzilla already does.
+This covers explicit flows, plans, shrinking and replay, and reports, then the id pool, chains from conventions, and bad input mid-flow, which were built after review.
 
 zodzilla stays general-purpose: flows know nothing about frameworks or databases. They call endpoints, the same `{ name, input, call, classify? }` descriptors `zz.suite` takes.
 
@@ -108,13 +108,13 @@ CheckFailure: share a document step 5 (documents.get as otherTenant) succeeded, 
 - The headline names the flow, the step number, the endpoint and the actor.
 - A thrown error shows its cause chain, and the code frame is from the failing step's error.
 
-## After review
+## After review: the id pool, chains, and bad input
 
-These come after review, building on what suites already do:
+Built after review, with these decisions:
 
-- **Id pool (item 5).** Suites already pass ids along by kind, from what endpoints produce to what they consume. An untyped pool would join it: every id-like value in an output, a UUID-shaped string or the value at a key like `id` or `projectId`, tagged with the endpoint that made it, and drawn on by id-like input fields half the time. It'd use zz.idLike's rule, which a user can replace, and reset every run.
-- **Chains (item 6).** `zz.checkChains(endpoints)` is the suite's runs of calls on their own: each endpoint that takes ids gets runs ending in chains that make what it takes, with `produces` and `consumes` inferred from names as they are now, and reach reported with and without chains. The brief asks for `fc.commands`. The suite's runs use zodzilla's own arrays, which shrink by taking steps out by halves, and only offer a step once what it takes has been made, which is what `fc.commands`' model would be for. I'd keep them, unless the diff tool needs fast-check's command format.
-- **Bad input mid-flow (item 7).** `invalidAt: 'last' | 'each'`: once a step's ancestors have run, send it bad input too, which must come back `invalid` or `denied`.
+- **Id pool (item 5).** One pool per run of every id in what calls return: a UUID- or GUID-shaped string, or a string or number at a key like `id`, `projectId` or `project_id` (`zz.isId`, which `idPool.isId` replaces). Each id gets a kind from its key, `projectId` a project and `id` the endpoint's resource or the object it's in, and the step it came from. A made-up field `zz.idLike` picks (`idPool.idLike` replaces it) takes an id of its own kind 4 times in 5 when the pool has one, and otherwise a guess, any id of the same type, `share` of the time, default 0.5. **Change from the brief:** the brief's 0.5 is for every draw. Draws by kind keep the 4 in 5 suites already used, which got their runs of calls from 20% to 82% past "not found"; 0.5 is for guesses, which are often wrong. In flows, plans mark each field that may draw as `{ "$pool": { "pick", "kind", "otherwise" } }`, so the draw is part of the plan and a seed always draws the same way. In a suite's runs of calls, it fills the id-like fields their links don't, and `idPool: false` turns off every way ids pass between calls, links included.
+- **Chains (item 6).** `zz.checkChains` is the suite's runs of calls on their own, using zodzilla's own arrays rather than `fc.commands`: they only offer a call once what it takes has been made, which is what the model would be for, and shrink by taking calls out. One change came from building it: a chain, or a flow's plan, now tries taking steps out again once its fields stop simplifying. A step that made an id a later step drew can only go once that draw has moved on to another step's id, and without this, chains kept a call or two they didn't need. Plain arrays from `zz.valid` shrink as before. It reports reach as single calls, from a few made-up calls to each endpoint, and in chains, for each endpoint and across the endpoints that take ids.
+- **Bad input mid-flow (item 7).** `invalidAt: 'last' | 'each'`. The bad input breaks one rule, as `zz.invalid` makes it, and keeps the flow's references wherever they don't touch that rule. It's sent before the step's own input, so it meets the state the steps before it left, and must come back `invalid` or `denied`. Plans carry it in a step's `bad`, and `runPlan`'s executor gets `which`, `'good'` or `'bad'`.
 
 ## Ideas from review
 
