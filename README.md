@@ -510,6 +510,7 @@ Each endpoint keeps going after a failure, up to 10 different ones, so you see t
 
 | Option                                       | What it's for                                                                                                                          |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `actors`, `access`                           | Who calls are made as, and what each may do. See [Actors and access](#actors-and-access)                                               |
 | `budgetMs`                                   | Caps the whole suite. Each endpoint gets an even share of the time that's left, so one that finishes early leaves its time to the rest |
 | `collect`                                    | `false` stops each endpoint at its first failure. Default `true`                                                                       |
 | `numRuns`, `seed`, `maxShrinks`, `overrides` | As for `zz.check`, for every endpoint                                                                                                  |
@@ -517,6 +518,29 @@ Each endpoint keeps going after a failure, up to 10 different ones, so you see t
 An endpoint's own `options` take `numRuns`, `seed`, `overrides`, `extraKeys`, `maxRejections`, `maxDepth`, `maxShrinks`, `maxFailures` and `examples`, over the suite's.
 
 The suite resolves to a report: for each endpoint, how many runs it made of how many planned, what each call was sorted into, whether it ran short of time (`partial`), and whether no call ever succeeded (`neverSucceeded`), which usually means every call stopped at "not found". An endpoint zodzilla can't make input for, like one that takes a `z.custom()`, is `skipped`, with the reason, and the rest still run.
+
+### Actors and access
+
+Calls are made as an actor: whoever's asking. Give the suite your actors by name, with whatever your code needs to act as them, like a tRPC context, a token or a user. zodzilla hands it to `call` untouched, as `actor.context`:
+
+```ts
+zz.suite(endpoints, {
+  actors: { admin: { user: admins[0] }, viewer: { user: viewers[0] } },
+  // Viewers may read, but not write
+  access: (endpoint, actor) => (endpoint.kind === 'read' || actor === 'admin' ? 'allowed' : 'denied'),
+})
+
+// with each endpoint calling as the actor
+{ name: 'orders.delete', input: DeleteOrder, call: (input, actor) => createCaller(actor.context).orders.delete(input) }
+```
+
+Every good input goes to every actor, so the suite makes as many inputs as `zz.check` would, and each runs once per actor. `access` says what each actor may do with each endpoint:
+
+- `'denied'`: must never get `success`. If one does, that's a permission gap: `viewer was let in to orders.delete`.
+- `'allowed'`: must never get `denied`: `admin was turned away from orders.delete`.
+- `'any'`, the default: either is fine. Use it where permission depends on the input, like who owns the record.
+
+Bad input goes to one actor, the first that's `'allowed'`, since turning bad input away rarely depends on who's asking.
 
 ## Testing functions
 

@@ -27,6 +27,7 @@ export {
 } from './sequence.js'
 export type { Sentinel } from './leaks.js'
 export {
+  type Access,
   type ActorRef,
   type Classification,
   classify,

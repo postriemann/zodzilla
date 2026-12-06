@@ -156,3 +156,89 @@ describe('zz.suite', () => {
     expect(calls).toEqual([])
   })
 })
+
+describe('actors and access', () => {
+  type Who = { role: 'admin' | 'viewer' }
+  const actors: Record<string, Who> = { admin: { role: 'admin' }, viewer: { role: 'viewer' } }
+  const writesNeedAdmin = (endpoint: Endpoint, actor: string) =>
+    endpoint.kind === 'read' ? 'allowed' : actor === 'admin' ? 'allowed' : 'denied'
+  const removeChecked: Endpoint = {
+    name: 'orders.delete',
+    input: Order,
+    call: (raw, actor) => {
+      const order = Order.parse(raw)
+      if ((actor.context as Who).role !== 'admin') throw new HttpError(403)
+      return order.id
+    },
+  }
+
+  test('every good input runs as each actor, with its context', async () => {
+    const seen: string[] = []
+    const endpoint: Endpoint = {
+      name: 'orders.get',
+      kind: 'read',
+      input: Order,
+      call: (raw, actor) => {
+        seen.push(`${actor.name}:${(actor.context as Who).role}`)
+        return Order.parse(raw)
+      },
+    }
+    const report = await zz.suite([endpoint], { actors, numRuns: 20 })
+    expect(seen.filter((s) => s === 'admin:admin')).toHaveLength(20 + 20)
+    expect(seen.filter((s) => s === 'viewer:viewer')).toHaveLength(20)
+    expect(report.endpoints[0]!.outcomes.viewer!.success).toBe(20)
+  })
+
+  test('an actor access denies must never get success', async () => {
+    await zz.suite([removeChecked], { actors, access: writesNeedAdmin })
+    const forgot: Endpoint = { ...removeChecked, call: (raw) => Order.parse(raw).id }
+    const error = await failure(zz.suite([forgot], { actors, access: writesNeedAdmin }))
+    expect(error.message).toMatch(/\nviewer was let in to orders\.delete\n\n {2}input +\{/)
+  })
+
+  test('an actor access allows must never be denied', async () => {
+    const wrongWay: Endpoint = {
+      ...removeChecked,
+      call: (raw, actor) => {
+        Order.parse(raw)
+        if ((actor.context as Who).role === 'admin') throw new HttpError(403)
+        return 'ok'
+      },
+    }
+    const error = await failure(
+      zz.suite([wrongWay], { actors, access: (_, actor) => (actor === 'admin' ? 'allowed' : 'any') }),
+    )
+    expect(error.message).toMatch(/\nadmin was turned away from orders\.delete\n/)
+  })
+
+  test('bad input runs once, as the first actor access allows', async () => {
+    const seen = new Set<string>()
+    const endpoint: Endpoint = {
+      name: 'orders.update',
+      input: Order,
+      call: (raw, actor) => {
+        if (!Order.safeParse(raw).success) seen.add(actor.name)
+        return Order.parse(raw)
+      },
+    }
+    const report = await zz.suite([endpoint], {
+      actors,
+      access: (_, actor) => (actor === 'viewer' ? 'allowed' : 'any'),
+    })
+    expect([...seen]).toEqual(['viewer'])
+    expect(report.endpoints[0]!.outcomes.viewer!.invalid).toBe(report.endpoints[0]!.runs.invalid.ran)
+  })
+
+  test('crash reports say which actor it was', async () => {
+    const adminOnlyBug: Endpoint = {
+      name: 'orders.export',
+      input: Order,
+      call: (raw, actor) => {
+        const order = Order.parse(raw)
+        return (actor.context as Who).role === 'admin' ? order.note!.trim() : order.id
+      },
+    }
+    const error = await failure(zz.suite([adminOnlyBug], { actors }))
+    expect(error.message).toMatch(/\norders\.export crashed on valid input, as admin\n/)
+  })
+})

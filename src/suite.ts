@@ -112,7 +112,17 @@ export function classify(outcome: Outcome): Classification {
   return { kind: 'refused', code: errorName(error) }
 }
 
+/** What an actor may do with an endpoint: never be turned away, never get in, or either */
+export type Access = 'allowed' | 'denied' | 'any'
+
 export interface SuiteOptions extends Options {
+  /** Who calls are made as, by name. Each context goes to call() untouched. Default: one actor, 'anyone' */
+  actors?: Record<string, unknown>
+  /**
+   * What each actor may do with each endpoint. 'denied' must never get success, and 'allowed' must never get
+   * denied. Default 'any'
+   */
+  access?: (endpoint: Endpoint, actor: string) => Access
   /** Caps the whole suite. Each endpoint gets an even share of what's left */
   budgetMs?: number
   /** Keep going after a failure, up to 10 different ones per endpoint. Default true */
@@ -166,7 +176,11 @@ export interface SuiteReport {
 export async function suite(endpoints: readonly Endpoint[], options: SuiteOptions = {}): Promise<SuiteReport> {
   const started = Date.now()
   const callSite = frames(new Error())
-  const actors: ActorRef[] = [{ name: 'anyone', context: undefined }]
+  const actors: ActorRef[] = Object.entries(options.actors ?? { anyone: undefined }).map(([name, context]) => ({
+    name,
+    context,
+  }))
+  if (!actors.length) throw new ZodzillaError('actors needs at least one actor')
   // A replay that names some of the endpoints runs just those
   const named = endpoints.filter((endpoint) => fromEnvironment(endpoint.name, {}).replay)
   const selected = named.length ? named : endpoints
@@ -266,6 +280,7 @@ async function checkEndpoint(
     neverSucceeded: false,
   }
   const as = actors.length > 1 ? (actor: ActorRef) => `, as ${actor.name}` : () => ''
+  const access = (actor: ActorRef) => options.access?.(endpoint, actor.name) ?? 'any'
   const examples = merged.examples ?? []
   const shown = (value: unknown) => ({
     input: value,
@@ -286,11 +301,27 @@ async function checkEndpoint(
         for (const actor of actors) {
           const called = await callAs(endpoint, value, actor)
           tallyOutcome(outcomes[actor.name]!, called.classification)
-          if (called.classification.kind === 'crash') {
+          const { kind } = called.classification
+          const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
+          if (kind === 'crash') {
             throw new Verdict(`${name} crashed on valid input${as(actor)}`, {
               notes: gaveBack(called),
-              ...(called.outcome.threw ? { thrown: called.outcome.error } : {}),
+              ...thrown,
               kind: 'crash',
+            })
+          }
+          const expected = access(actor)
+          if (expected === 'denied' && kind === 'success') {
+            throw new Verdict(`${actor.name} was let in to ${name}`, {
+              notes: gaveBack(called),
+              kind: `let-in: ${actor.name}`,
+            })
+          }
+          if (expected === 'allowed' && kind === 'denied') {
+            throw new Verdict(`${actor.name} was turned away from ${name}`, {
+              notes: gaveBack(called),
+              ...thrown,
+              kind: `turned-away: ${actor.name}`,
             })
           }
         }
@@ -311,7 +342,8 @@ async function checkEndpoint(
       report.runs.invalid.planned = 0
     }
     if (badInputs) {
-      const actor = actors[0]!
+      // Turning bad input away rarely depends on who's asking, so it goes to one actor: one that's allowed in
+      const actor = actors.find((a) => access(a) === 'allowed') ?? actors.find((a) => access(a) === 'any') ?? actors[0]!
       badRan = await runPass(
         'invalid',
         badInputs,
