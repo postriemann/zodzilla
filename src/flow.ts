@@ -5,7 +5,7 @@ import type { Outcome } from './check.js'
 import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
 import { Offline } from './offline.js'
 import type { Options } from './options.js'
-import { clip } from './requests.js'
+import { clip, parseJson } from './requests.js'
 import {
   type Note,
   type Settings,
@@ -23,8 +23,10 @@ import {
   type Endpoint,
   type OutcomeCounts,
   callAs,
+  classify as byDefault,
   describeClass,
   gaveBack,
+  isResponse,
   newCounts,
   outputOf,
   tallyOutcome,
@@ -408,10 +410,14 @@ export interface StepRecord {
   classification?: Classification
   /** What it returned: a response's body as JSON, or the value itself */
   output?: unknown
+  /** How long the call took, in milliseconds */
+  ms?: number
 }
 
 /** What an executor made of a step: a call, or a reason not to make one */
-type Execution = { outcome: Outcome; classification: Classification; output: unknown; called?: Called } | string
+type Execution =
+  | { outcome: Outcome; classification: Classification; output: unknown; ms: number; called?: Called }
+  | string
 
 /** Runs a plan's steps in order, filling in references from earlier records, with `after` told of each */
 async function play(
@@ -434,8 +440,8 @@ async function play(
         record = { step, endpoint, as, expect, input: resolved.value, skipped: done }
       } else {
         called = done.called
-        const { outcome, classification, output } = done
-        record = { step, endpoint, as, expect, input: resolved.value, outcome, classification, output }
+        const { outcome, classification, output, ms } = done
+        record = { step, endpoint, as, expect, input: resolved.value, outcome, classification, output, ms }
       }
     }
     records.push(record)
@@ -496,6 +502,118 @@ const pathText = (path: readonly (string | number)[]) =>
           : `[${JSON.stringify(key)}]`,
     )
     .join('')
+
+/**
+ * Runs a plan's steps in order with `execute`, filling in each reference from what an earlier step returned (a
+ * response's body, read as JSON), and resolves to a record of each step. A step whose reference an earlier step
+ * didn't produce is skipped, with the reason. `classify` reads each outcome, by default with zz.classify
+ */
+export async function runPlan(
+  plan: FlowPlan,
+  execute: (step: PlannedStep, input: unknown) => Outcome | Promise<Outcome>,
+  { classify = byDefault }: { classify?: (outcome: Outcome, step: PlannedStep) => Classification } = {},
+): Promise<StepRecord[]> {
+  checkPlan(plan, 'runPlan')
+  return play(plan, async (step, input) => {
+    const started = performance.now()
+    const outcome = await execute(step, input)
+    const ms = performance.now() - started
+    return { outcome, classification: classify(outcome, step), output: await readOutput(outcome), ms }
+  })
+}
+
+function checkPlan(plan: FlowPlan, by: string) {
+  if (plan?.format !== 'zodzilla-flow-plan' || !Array.isArray(plan.steps)) {
+    throw new ZodzillaError(`${by} needs a plan, as planFlow makes or planFromJson reads`)
+  }
+}
+
+/** What a call returned: a response's body as JSON, if it is, or the value itself */
+async function readOutput(outcome: Outcome): Promise<unknown> {
+  if (outcome.threw) return undefined
+  if (!isResponse(outcome.value)) return outcome.value
+  const response = outcome.value
+  const text = await (typeof response.clone === 'function' ? response.clone() : response).text().catch(() => '')
+  const json = parseJson(text)
+  return json.ok ? json.value : undefined
+}
+
+// Values JSON can't carry on its own are written as an object with one of these keys
+const TAGS = ['$undefined', '$bigint', '$number', '$date', '$map', '$set', '$object']
+
+/**
+ * Writes plans as JSON, keeping what JSON can't carry on its own: undefined, BigInts, numbers like NaN, dates,
+ * maps and sets
+ */
+export function planToJson(plans: FlowPlan | readonly FlowPlan[], { indent = 2 }: { indent?: number } = {}): string {
+  return JSON.stringify(tag(plans, 'plan'), null, indent || undefined)
+}
+
+/** Reads plans that planToJson wrote: one plan, or a list of them */
+export function planFromJson(text: string): FlowPlan | FlowPlan[] {
+  const plans = untag(JSON.parse(text)) as FlowPlan | FlowPlan[]
+  for (const plan of Array.isArray(plans) ? plans : [plans]) {
+    if ((plan as Partial<FlowPlan> | undefined)?.format !== 'zodzilla-flow-plan' || !Array.isArray(plan.steps)) {
+      throw new ZodzillaError("planFromJson needs a plan, as planToJson writes it, with format 'zodzilla-flow-plan'")
+    }
+  }
+  return plans
+}
+
+function tag(value: unknown, at: string): unknown {
+  switch (typeof value) {
+    case 'undefined':
+      return { $undefined: true }
+    case 'bigint':
+      return { $bigint: String(value) }
+    case 'number':
+      return Number.isFinite(value) && !Object.is(value, -0)
+        ? value
+        : { $number: Object.is(value, -0) ? '-0' : String(value) }
+    case 'string':
+    case 'boolean':
+      return value
+  }
+  if (value === null) return null
+  if (value instanceof Date) return { $date: Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString() }
+  if (Array.isArray(value)) return Array.from(value, (item, i) => tag(item, `${at}[${i}]`))
+  if (value instanceof Map)
+    return { $map: [...value].map(([k, v], i) => [tag(k, `${at} key ${i}`), tag(v, `${at} value ${i}`)]) }
+  if (value instanceof Set) return { $set: [...value].map((item, i) => tag(item, `${at} item ${i}`)) }
+  if (isPlainObject(value)) {
+    const out = Object.fromEntries(Object.entries(value).map(([key, field]) => [key, tag(field, `${at}.${key}`)]))
+    const keys = Object.keys(out)
+    return keys.length === 1 && TAGS.includes(keys[0]!) ? { $object: out } : out
+  }
+  const kind = typeof value === 'object' ? (value.constructor?.name ?? 'object') : typeof value
+  throw new ZodzillaError(`planToJson can't write the ${kind} at ${at}`)
+}
+
+function untag(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(untag)
+  if (!isPlainObject(value)) return value
+  const entries = Object.entries(value)
+  const [key, inner] = entries[0] ?? []
+  if (entries.length === 1) {
+    switch (key) {
+      case '$undefined':
+        return undefined
+      case '$bigint':
+        return BigInt(inner as string)
+      case '$number':
+        return Number(inner)
+      case '$date':
+        return new Date(inner as string)
+      case '$map':
+        return new Map((inner as [unknown, unknown][]).map(([k, v]) => [untag(k), untag(v)]))
+      case '$set':
+        return new Set((inner as unknown[]).map(untag))
+      case '$object':
+        return Object.fromEntries(Object.entries(inner as object).map(([k, v]) => [k, untag(v)]))
+    }
+  }
+  return Object.fromEntries(entries.map(([k, v]) => [k, untag(v)]))
+}
 
 export interface FlowOptions extends Options {
   /** Who steps are made as, by name. Each context goes to call() untouched. Default: one actor, 'anyone' */
@@ -566,6 +684,16 @@ function actorNames(flow: Flow, actors: readonly ActorRef[]): string[] {
 
 const nameOthers = (actors: readonly ActorRef[]) =>
   actors.length === 1 && actors[0]!.name === 'anyone' ? '. Pass actors in the options to name others' : ''
+
+/**
+ * Plans for runs of a flow, as plain data: each step's input, made afresh for each plan, with references to
+ * earlier steps written as { $ref: { step, path } }. The same seed gives the same plans, so a plan can run
+ * against two builds and give records to compare
+ */
+export function planFlow(flow: Flow, options: FlowOptions = {}): fc.Arbitrary<FlowPlan> {
+  if (!Array.isArray(flow?.steps)) throw new ZodzillaError('planFlow needs a flow, as zz.flow makes')
+  return plansFor(flow, options, actorsOf(options))
+}
 
 /** Plans for a flow: every step's input, made afresh for each run */
 function plansFor(flow: Flow, options: FlowOptions, actors: readonly ActorRef[]): fc.Arbitrary<FlowPlan> {
@@ -652,8 +780,10 @@ async function checkWith(
     const { endpoint } = flow.steps[planned.step - 1]!
     const wrong = misfit(endpoint, input)
     if (wrong !== undefined) return `its input didn't fit its schema once references were filled in: ${wrong}`
+    const started = performance.now()
     const called = await callAs(endpoint, input, byName.get(planned.as)!, guard)
-    return { outcome: called.outcome, classification: called.classification, output: outputOf(called), called }
+    const ms = performance.now() - started
+    return { outcome: called.outcome, classification: called.classification, output: outputOf(called), ms, called }
   }
 
   /** Counts what a step did, and throws if it failed */

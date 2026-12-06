@@ -199,3 +199,116 @@ describe('explicit flows', () => {
     )
   })
 })
+
+describe('plans apart from running them', () => {
+  const app = documentsApp()
+  const sample = (seed: number) => fc.sample(zz.planFlow(shareDocument(app), { actors }), { seed, numRuns: 3 })
+
+  test('a plan is plain data: each step, its actor, and its input, with references as $ref', () => {
+    const [plan] = sample(1)
+    expect(plan!.format).toBe('zodzilla-flow-plan')
+    expect(plan!.flow).toBe('share a document')
+    expect(plan!.steps.map((s) => [s.step, s.endpoint, s.as, s.expect])).toEqual([
+      [1, 'projects.create', 'owner', 'any'],
+      [2, 'documents.upload', 'owner', 'any'],
+      [3, 'projects.share', 'owner', 'any'],
+      [4, 'documents.get', 'colleague', 'success'],
+      [5, 'documents.get', 'otherTenant', 'denied'],
+    ])
+    expect(plan!.steps[1]!.input).toMatchObject({ projectId: { $ref: { step: 1, path: ['id'] } } })
+    expect(plan!.steps[4]!.input).toMatchObject({ documentId: { $ref: { step: 2, path: ['id'] } } })
+  })
+
+  test('planning is deterministic: the same seed gives the same plans', () => {
+    expect(zz.planToJson(sample(7))).toBe(zz.planToJson(sample(7)))
+    expect(zz.planToJson(sample(7))).not.toBe(zz.planToJson(sample(8)))
+  })
+
+  test('runPlan runs the steps in order with your executor, filling in references from earlier outputs', async () => {
+    const [plan] = sample(3)
+    const sent: [string, unknown][] = []
+    const records = await zz.runPlan(plan!, async (step, input) => {
+      sent.push([step.endpoint, input])
+      if (step.endpoint === 'projects.create') return { threw: false, value: { id: 'p1' } }
+      if (step.endpoint === 'documents.upload') return { threw: false, value: Response.json({ id: 'd1' }) }
+      if (step.as === 'otherTenant') return { threw: true, error: new HttpError(403) }
+      return { threw: false, value: 'ok' }
+    })
+    expect(sent.map(([endpoint]) => endpoint)).toEqual(plan!.steps.map((s) => s.endpoint))
+    expect(sent[1]![1]).toMatchObject({ projectId: 'p1' })
+    // A response's body is read as JSON for references
+    expect(sent[3]![1]).toMatchObject({ documentId: 'd1' })
+    expect(records.map((r) => r.classification?.kind)).toEqual(['success', 'success', 'success', 'success', 'denied'])
+    expect(records[1]!.output).toEqual({ id: 'd1' })
+    expect(records.every((r) => typeof r.ms === 'number' && r.ms >= 0)).toBe(true)
+  })
+
+  test('runPlan skips a step whose reference is missing, and takes a classifier of your own', async () => {
+    const [plan] = sample(4)
+    const records = await zz.runPlan(
+      plan!,
+      async (step) => ({ threw: false, value: step.endpoint === 'projects.create' ? { name: 'no id' } : 'ok' }),
+      { classify: (outcome, step) => (step.step === 3 ? { kind: 'denied' } : zz.classify(outcome)) },
+    )
+    expect(records.map((r) => r.skipped)).toEqual([
+      undefined,
+      "step 1 (projects.create) didn't produce id",
+      "step 1 (projects.create) didn't produce id",
+      "step 2 (documents.upload) didn't produce id",
+      "step 2 (documents.upload) didn't produce id",
+    ])
+    expect(records[0]!.classification).toEqual({ kind: 'success' })
+  })
+
+  test('the same plan runs against two builds, giving records to compare', async () => {
+    const [plan] = sample(5)
+    const execute = (build: ReturnType<typeof documentsApp>) => {
+      const byName = new Map(Object.values(build).map((e) => [e.name, e]))
+      return async (step: zz.PlannedStep, input: unknown): Promise<zz.Outcome> => {
+        try {
+          return {
+            threw: false,
+            value: await byName.get(step.endpoint)!.call(input, { name: step.as, context: actors[step.as] }),
+          }
+        } catch (error) {
+          return { threw: true, error }
+        }
+      }
+    }
+    const before = await zz.runPlan(plan!, execute(documentsApp()))
+    const after = await zz.runPlan(plan!, execute(documentsApp({ leaky: true })))
+    const kinds = (records: zz.StepRecord[]) => records.map((r) => r.classification?.kind)
+    expect(kinds(before)).toEqual(['success', 'success', 'success', 'success', 'denied'])
+    expect(kinds(after)).toEqual(['success', 'success', 'success', 'success', 'success'])
+  })
+
+  test('planToJson and planFromJson keep dates, BigInts, undefined, maps and sets', () => {
+    const Event = z.object({
+      at: z.date(),
+      big: z.bigint(),
+      note: z.string().optional(),
+      tags: z.set(z.string()),
+      counts: z.map(z.string(), z.number()),
+      $date: z.string(),
+    })
+    const log = zz.endpoint('events.log', Event, () => 'ok')
+    const flow = zz.flow('log', ({ step }) => {
+      step(log, { note: undefined, tags: new Set(['a']), counts: new Map([['x', 1]]), $date: 'not a date' })
+    })
+    const plans = fc.sample(zz.planFlow(flow), { seed: 9, numRuns: 5 })
+    const text = zz.planToJson(plans)
+    const back = zz.planFromJson(text) as zz.FlowPlan[]
+    expect(back).toEqual(plans)
+    const input = back[0]!.steps[0]!.input as Record<string, unknown>
+    expect(input.at).toBeInstanceOf(Date)
+    expect(typeof input.big).toBe('bigint')
+    expect(Object.hasOwn(input, 'note')).toBe(true)
+    expect(input.$date).toBe('not a date')
+  })
+
+  test("planFromJson says what's wrong with text that isn't a plan", () => {
+    expect(() => zz.planFromJson('{"format":"something else"}')).toThrow(
+      /planFromJson needs a plan, as planToJson writes it, with format 'zodzilla-flow-plan'/,
+    )
+  })
+})
