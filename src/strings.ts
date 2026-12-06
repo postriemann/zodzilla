@@ -6,6 +6,7 @@ import {
   type Path,
   type Schema,
   accepts,
+  acceptedOf,
   BOUNDARY_CHARS,
   budgetedFilter,
   checksOf,
@@ -13,6 +14,7 @@ import {
   reachingLimits,
   unsatisfiable,
   validated,
+  withHostile,
 } from './internal.js'
 
 type FormatDef = core.$ZodCheckStringFormatDef & {
@@ -103,14 +105,39 @@ export function stringArb(schema: Schema, path: Path, ctx: Context): fc.Arbitrar
     }
   }
 
+  const hostile = acceptedOf(HOSTILE_STRINGS, schema).map((value) => fc.constant(value))
   if (format) {
     // Formats are always validated: several have rules beyond their pattern (checksums, URL parsing),
     // and length bounds or other formats aren't encoded in it
-    return validated(formatArb(format, maxLength, schema, path, ctx) ?? text(minLength, maxLength), schema, path, ctx)
+    const arb = formatArb(format, maxLength, schema, path, ctx) ?? text(minLength, maxLength)
+    return validated(withHostile(arb, hostile), schema, path, ctx)
   }
-  const arb = shaped(shape, minLength, maxLength, path)
-  return exact && !(shape.lower && shape.upper) ? arb : validated(arb, schema, path, ctx)
+  const arb = shaped(shape, minLength, maxLength, path, text)
+  // Swapped into the free part, so a required prefix, suffix or substring stays whole
+  const fixed = shape.prefix.length + shape.includes.length + shape.suffix.length
+  if (maxLength === undefined || maxLength > fixed) {
+    for (const chars of HOSTILE_CHARS) {
+      hostile.push(shaped(shape, minLength, maxLength, path, (min, max) => withChar(text(min, max), chars)))
+    }
+  }
+  const mixed = withHostile(arb, hostile)
+  return exact && !(shape.lower && shape.upper) ? mixed : validated(mixed, schema, path, ctx)
 }
+
+// Text that passes a plain z.string(), or a lenient refine, but breaks code downstream: a lone space as an
+// id, and date-like strings that Date.parse() or a loose regex accepts and a date column doesn't
+const HOSTILE_STRINGS = [' ', '0', '0000-00-00', '+275760-09-13T00:00:00Z']
+
+// Postgres won't store a NUL in text, and encodeURIComponent() and some encoders throw on a lone surrogate
+const HOSTILE_CHARS = ['\0', '\ud800\udbff\udc00\udfff']
+
+/** Strings from `arb` with one character swapped for one of `chars`, or just that character in place of an empty one */
+const withChar = (arb: fc.Arbitrary<string>, chars: string) =>
+  fc.tuple(arb, fc.nat(), pick(chars)).map(([s, at, c]) => {
+    if (!s) return c
+    const i = at % s.length
+    return s.slice(0, i) + c + s.slice(i + 1)
+  })
 
 interface Shape {
   prefix: string
@@ -120,12 +147,19 @@ interface Shape {
   upper: boolean
 }
 
-function shaped(shape: Shape, minLength: number, maxLength: number | undefined, path: Path) {
+/** Strings with `shape`'s prefix, suffix, substring and case, around a body from `free` */
+function shaped(
+  shape: Shape,
+  minLength: number,
+  maxLength: number | undefined,
+  path: Path,
+  free: (minLength: number, maxLength: number | undefined) => fc.Arbitrary<string>,
+) {
   const fixed = shape.prefix.length + shape.includes.length + shape.suffix.length
   if (maxLength !== undefined && maxLength < fixed) {
     throw unsatisfiable(path, `the required prefix, suffix and substrings are longer than ${maxLength}`)
   }
-  const body = text(Math.max(0, minLength - fixed), maxLength === undefined ? undefined : maxLength - fixed)
+  const body = free(Math.max(0, minLength - fixed), maxLength === undefined ? undefined : maxLength - fixed)
   if (!fixed && !shape.lower && !shape.upper) return body
   return fc.tuple(body, fc.nat()).map(([s, at]) => {
     const cased = shape.lower

@@ -19,6 +19,15 @@ It works with Zod 4, any test runner, tRPC, any framework whose handlers take a 
 
 The good requests aren't polite. They use empty strings, missing optional fields, accented, non-Latin and control characters, numbers right on their limits, strings and lists at their maximum length, and the odd field you didn't ask for. Each bad request breaks one rule: a number one past its limit, a missing field, a field of the wrong type, text that isn't an email, JSON cut off half way.
 
+Good requests also carry values that pass a schema but trip up what's behind it, a database most often:
+
+- NUL bytes, which Postgres won't store in text, and lone surrogates, which `encodeURIComponent` throws on
+- A single space, where an id should be
+- `0`, `0000-00-00` and `+275760-09-13T00:00:00Z`, which `Date.parse` or a loose date regex lets through and a date column doesn't
+- `2147483648`, one past the largest Postgres `integer`, `2**53`, past what a JavaScript number counts exactly, and `5e-324` and `1.0000000000000002`, which aren't whole numbers, for a `LIMIT` or `OFFSET` say
+
+Each one goes only where the schema accepts it, and turns up about once in 20 values, so a check of 100 requests is likely to try them all.
+
 ## Quick start
 
 ```sh

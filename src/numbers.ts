@@ -1,6 +1,15 @@
 import fc from 'fast-check'
 import type * as core from 'zod/v4/core'
-import { type Context, type Path, type Schema, checksOf, unsatisfiable, validated } from './internal.js'
+import {
+  type Context,
+  type Path,
+  type Schema,
+  acceptedOf,
+  checksOf,
+  unsatisfiable,
+  validated,
+  withHostile,
+} from './internal.js'
 
 const NUMBER_FORMATS: Partial<Record<string, { int: boolean; min: number; max: number }>> = {
   safeint: { int: true, min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER },
@@ -86,8 +95,17 @@ export function numberArb(schema: Schema, path: Path, ctx: Context): fc.Arbitrar
     // Mix in integers: they're what most code expects, and where off-by-one bugs live
     arb = lo <= hi ? fc.oneof(fc.integer({ min: lo, max: hi }), double) : double
   }
-  return modelled ? arb : validated(arb, schema, path, ctx)
+  const hostile = withHostile(
+    arb,
+    acceptedOf(HOSTILE_NUMBERS, schema).map((n) => fc.constant(n)),
+  )
+  return modelled ? hostile : validated(hostile, schema, path, ctx)
 }
+
+// Numbers that pass a z.number() but break code downstream, like a LIMIT, an OFFSET or an int4 column: the
+// next double after 1, the smallest double, one past the largest int4, and the first integer a double can't
+// count past exactly
+const HOSTILE_NUMBERS = [1.0000000000000002, 5e-324, 2147483648, 2 ** 53]
 
 export function bigintBounds(schema: Schema) {
   const own = schema._zod.def as core.$ZodBigIntDef & { check?: string; format?: string }

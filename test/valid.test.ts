@@ -261,6 +261,53 @@ describe('lengths', () => {
   })
 })
 
+describe('values that databases choke on', () => {
+  // The share of 4,000 values that match
+  const share = <T>(arb: fc.Arbitrary<T>, match: (value: T) => boolean) =>
+    fc.sample(arb, { numRuns: 4000, seed: 1 }).filter(match).length / 4000
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+  const DATE_LIKE = ['0', '0000-00-00', '+275760-09-13T00:00:00Z']
+
+  test('free text gets NUL bytes, lone surrogates, a lone space and date-like strings', () => {
+    const text = valid(z.string())
+    expect(share(text, (s) => s.includes('\0'))).toBeGreaterThan(0.04)
+    expect(share(text, (s) => lone.test(s))).toBeGreaterThan(0.04)
+    for (const value of [' ', ...DATE_LIKE]) expect(share(text, (s) => s === value)).toBeGreaterThan(0.03)
+  })
+
+  test('so do strings checked by a refine or a regex, where it accepts them', () => {
+    const parses = valid(z.string().refine((s) => !Number.isNaN(Date.parse(s))))
+    expect(share(parses, (s) => s === '0')).toBeGreaterThan(0.03)
+    expect(share(parses, (s) => s === '+275760-09-13T00:00:00Z')).toBeGreaterThan(0.03)
+    expect(share(valid(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)), (s) => s === '0000-00-00')).toBeGreaterThan(0.03)
+  })
+
+  test('numbers get values just past an integer column, and ones that are barely not whole', () => {
+    for (const value of [1.0000000000000002, 5e-324, 2147483648, 2 ** 53]) {
+      expect(share(valid(z.number()), (n) => n === value)).toBeGreaterThan(0.03)
+    }
+    expect(share(valid(z.int()), (n) => n === 2147483648)).toBeGreaterThan(0.03)
+  })
+
+  test('within their bounds', () => {
+    const small = fc.sample(valid(z.object({ n: z.number().max(1000), s: z.string().max(5) })), 4000)
+    expect(small.every(({ n, s }) => n <= 1000 && s.length <= 5)).toBe(true)
+  })
+
+  test('a NUL in one free-text field is found within 20 runs, for most seeds', async () => {
+    const Search = z.object({ q: z.string(), page: z.int().min(1).max(100) })
+    const search = (raw: unknown) => {
+      if (Search.parse(raw).q.includes('\0')) throw new Error('invalid byte sequence for encoding "UTF8": 0x00')
+    }
+    // About seven seeds in ten find it, with a median of 12 runs
+    let found = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      await check(search, { input: Search, numRuns: 20, seed, rejects: false }).catch(() => found++)
+    }
+    expect(found).toBeGreaterThan(30)
+  })
+})
+
 describe('regexes', () => {
   test('case-insensitive ones match, with letters in mixed case', () => {
     const Code = z.string().regex(/^ab-[0-9]{3}$/i)

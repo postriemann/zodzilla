@@ -29,6 +29,17 @@ export const checksOf = (schema: Schema) =>
 
 export const accepts = (schema: Schema, value: unknown) => safeParse(schema, value).success
 
+const fitting = new Map<readonly unknown[], WeakMap<Schema, unknown[]>>()
+
+/** Which of `values` a schema accepts, worked out once per schema, since every check builds afresh */
+export function acceptedOf<T>(values: readonly T[], schema: Schema): T[] {
+  let bySchema = fitting.get(values)
+  if (!bySchema) fitting.set(values, (bySchema = new WeakMap()))
+  let fit = bySchema.get(schema)
+  if (!fit) bySchema.set(schema, (fit = values.filter((value) => accepts(schema, value))))
+  return fit as T[]
+}
+
 /**
  * A path for messages, like `ids[] (union option 2 of 3: string matching /^b:/)`. `what` goes first in the
  * brackets, for a note on the schema itself, like its type
@@ -320,6 +331,63 @@ export const BOUNDARY_ITEMS = 100
  */
 export const sometimes = <T>(arb: fc.Arbitrary<T>, boundary: fc.Arbitrary<T>) =>
   fc.oneof({ withCrossShrink: true }, { weight: 24, arbitrary: arb }, { weight: 1, arbitrary: boundary })
+
+// Each value that's hostile to databases, of those that fit a schema, comes out about one time in this many,
+// so on a simple schema each turns up within about that many runs
+const HOSTILE_EVERY = 20
+
+/**
+ * Mixes in values that pass validation but make databases and other code downstream fall over, each about
+ * one time in HOSTILE_EVERY. Shrinking one first tries a value from `arb`, so a failure that isn't about it
+ * drops back to an ordinary value
+ */
+export const withHostile = <T>(arb: fc.Arbitrary<T>, hostile: fc.Arbitrary<T>[]): fc.Arbitrary<T> =>
+  hostile.length ? new WithHostile(arb, hostile) : arb
+
+/** The context of a mixed-in value: which one, its own context, and how to make the ordinary value instead */
+class Mixed {
+  constructor(
+    readonly index: number,
+    readonly context: unknown,
+    readonly ordinary: fc.Random,
+    readonly biasFactor: number | undefined,
+  ) {}
+}
+
+// Like fc.oneof with cross-shrinking, but an ordinary value goes through untouched, which matters when it's as
+// cheap to make as an integer
+class WithHostile<T> extends fc.Arbitrary<T> {
+  constructor(
+    private readonly arb: fc.Arbitrary<T>,
+    private readonly hostile: fc.Arbitrary<T>[],
+  ) {
+    super()
+  }
+
+  generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<T> {
+    const pick = mrng.nextInt(1, HOSTILE_EVERY)
+    if (pick > this.hostile.length) return this.arb.generate(mrng, biasFactor)
+    const ordinary = mrng.clone()
+    const value = this.hostile[pick - 1]!.generate(mrng, biasFactor)
+    return new fc.Value(value.value_, new Mixed(pick - 1, value.context, ordinary, biasFactor))
+  }
+
+  canShrinkWithoutContext(value: unknown): value is T {
+    return this.arb.canShrinkWithoutContext(value)
+  }
+
+  shrink(value: T, context: unknown): fc.Stream<fc.Value<T>> {
+    if (!(context instanceof Mixed)) return this.arb.shrink(value, context)
+    const { index, ordinary, biasFactor } = context
+    return fc.Stream.of(ordinary)
+      .map((mrng) => this.arb.generate(mrng.clone(), biasFactor))
+      .join(
+        this.hostile[index]!.shrink(value, context.context).map(
+          (shrunk) => new fc.Value(shrunk.value_, new Mixed(index, shrunk.context, ordinary, biasFactor)),
+        ),
+      )
+  }
+}
 
 /** `make(min, max)`, plus now and then exactly the max length, one under it, or the min */
 export function reachingLimits<T>(
