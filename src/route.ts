@@ -41,7 +41,7 @@ export interface RouteOptions<S extends Schema> extends Options {
   rejectStatus?: number[]
   /**
    * Headers to send with every request. content-type is already application/json. A function is called for each
-   * request, for headers that change, like a token that expires or a signature
+   * request, with its method, path and body, for headers that change, like a token that expires or a signature
    */
   headers?: HeaderSource
   /**
@@ -69,10 +69,20 @@ export interface RouteOptions<S extends Schema> extends Options {
 }
 
 /** Headers, or a function that works them out for each request */
-export type HeaderSource = Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
+export type HeaderSource =
+  | Record<string, string>
+  | ((request: OutgoingRequest) => Record<string, string> | Promise<Record<string, string>>)
 
-const headersFrom = async (source: HeaderSource | undefined) =>
-  typeof source === 'function' ? await source() : (source ?? {})
+/** The request a header function is working out headers for */
+export interface OutgoingRequest {
+  method: string
+  path: string
+  /** The body exactly as it's sent, for signing */
+  body: string
+}
+
+const headersFrom = async (source: HeaderSource | undefined, request: OutgoingRequest) =>
+  typeof source === 'function' ? await source(request) : (source ?? {})
 
 /** A request body sent exactly as written, for pinning bodies that aren't valid JSON */
 export class RawBody {
@@ -125,10 +135,11 @@ export async function checkRoute<S extends Schema>(
 
   // Credentials go with every request, unless the auth pass hands in broken ones
   const send = async (text: string, credentials?: Record<string, string>): Promise<Reply> => {
+    const outgoing = { method, path, body: text }
     const headers = {
       'content-type': 'application/json',
-      ...(await headersFrom(options.headers)),
-      ...(credentials ?? (await headersFrom(options.auth?.headers))),
+      ...(await headersFrom(options.headers, outgoing)),
+      ...(credentials ?? (await headersFrom(options.auth?.headers, outgoing))),
     }
     const request = new Request(new URL(path, 'http://localhost'), { method, headers, body: text })
     // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and
@@ -241,7 +252,8 @@ export async function checkRoute<S extends Schema>(
     [],
     async ([text, broken]) => {
       turnedAway.runs++
-      const { credentials, phrase } = breakCredentials(await headersFrom(auth.headers), broken)
+      const good = await headersFrom(auth.headers, { method, path, body: text })
+      const { credentials, phrase } = breakCredentials(good, broken)
       const reply = await send(text, credentials)
       const what = `a request with ${phrase}`
       const notes: Note[] = [['credentials', phrase === 'no credentials' ? 'none' : phrase.replace(/^its /, '')]]

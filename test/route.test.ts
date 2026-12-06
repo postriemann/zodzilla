@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { bearerAuth } from 'hono/bearer-auth'
@@ -277,6 +278,31 @@ describe('auth', () => {
     const headers = () => ({ 'x-request-id': String(++calls) })
     await checkRoute(orders().fetch, { ...post, headers })
     expect(calls).toBeGreaterThanOrEqual(200)
+  })
+
+  test('header functions get the request, so a signature can cover the exact body sent', async () => {
+    const key = 'webhook-secret'
+    const sign = (body: string) => `sha256=${createHmac('sha256', key).update(body).digest('hex')}`
+    const Event = z.object({ type: z.enum(['push', 'ping']), id: z.int() })
+    const app = new Hono()
+      .use('/webhooks', async (c, next) => {
+        const given = Buffer.from(c.req.header('x-hub-signature-256') ?? '')
+        const expected = Buffer.from(sign(await c.req.text()))
+        if (given.length !== expected.length || !timingSafeEqual(given, expected)) return c.json({}, 401)
+        await next()
+      })
+      .post('/webhooks', zValidator('json', Event), (c) => c.json({}, 202))
+    const route = { method: 'POST', path: '/webhooks', body: Event } as const
+    const seen: { method: string; path: string; body: string }[] = []
+    const signed = (request: { method: string; path: string; body: string }) => {
+      seen.push(request)
+      return { 'x-hub-signature-256': sign(request.body) }
+    }
+    await checkRoute(app.fetch, { ...route, headers: signed })
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/webhooks' })
+    expect(seen.some(({ body }) => Event.safeParse(JSON.parse(body)).success)).toBe(true)
+    // As credentials, the signature gets broken too, and every broken one must be turned away
+    await checkRoute(app.fetch, { ...route, auth: { headers: signed } })
   })
 
   test('an endpoint behind JWT auth passes, with missing and broken credentials turned away', async () => {

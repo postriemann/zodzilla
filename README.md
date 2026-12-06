@@ -235,6 +235,25 @@ Any 4xx counts as turned away, since auth middleware differs: Hono's `bearerAuth
 
 For tRPC, check over HTTP through the fetch adapter, with `createContext` reading the credentials from the request. A caller has no credentials to break.
 
+### Signed requests
+
+A header function gets the request's `method`, `path` and `body`, with the body exactly as it's sent. So webhooks signed with an HMAC of the body, the way GitHub, Slack, Stripe and Intercom sign theirs, can be checked too:
+
+```ts
+import { createHmac } from 'node:crypto'
+
+const sign = (body: string) => `sha256=${createHmac('sha256', 'test-secret').update(body).digest('hex')}`
+
+zz.checkRoute(app.fetch, {
+  method: 'POST',
+  path: '/webhooks/github',
+  body: PushEvent,
+  auth: { headers: ({ body }) => ({ 'x-hub-signature-256': sign(body) }) },
+})
+```
+
+As `auth`, the signature gets broken too, so a webhook that doesn't check it fails. Pass the function as `headers` instead to send it without the auth checks.
+
 ## When good requests get turned away
 
 `allowStatus` and `allowErrors` let a good request fail in ways that are part of how your code works, like a 404 for an order that doesn't exist. But if every good request fails that way, the check passes without testing anything past that point. zodzilla warns when none got through:
@@ -275,7 +294,7 @@ Only `method`, `path` and `body` are needed.
 | `allowStatus`  | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure                    |
 | `minSuccesses` | How many good requests must get a 2xx or 3xx. Without it, zodzilla warns when none do                                 |
 | `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                                             |
-| `headers`      | Headers to send with every request. A function is called for each request, for headers that change                    |
+| `headers`      | Headers to send with every request. A function is called for each request, with its `method`, `path` and `body`       |
 | `around`       | Wraps every request. See [Wrapping each call](#wrapping-each-call)                                                    |
 | `auth`         | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth) |
 | `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                                                 |
