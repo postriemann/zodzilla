@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
+import * as z from 'zod'
 import { zz } from '../../src/index.js'
 import { type View, type ViewChecks, view } from '../../src/view.js'
 import { itemsApp, launch, makeThenRead, open } from './harness.js'
@@ -213,6 +214,29 @@ describe('running checks', () => {
     await scroll('.calls', { top: 120 })
     await page.waitForTimeout(1_500)
     expect((await scroll('.calls')).top).toBe(120)
+  })
+
+  test('a crash on bad input shows as that, not as what the good input got back', async () => {
+    // Good input finds nothing, a 404; bad input crashes it
+    const Id = z.object({ id: z.uuid() })
+    const remove = zz.endpoint('items.remove', Id, (input) => {
+      if (!Id.safeParse(input).success) throw new TypeError('Cannot read the id')
+      throw Object.assign(new Error('No such item'), { status: 404 })
+    })
+    const page = await start({ endpoints: [remove], options: { numRuns: 5 } })
+    await pick(page, 'items.remove')
+    await page.locator('#run').click()
+    await expect.poll(() => status(page), { timeout: 30_000 }).toBe('FAILED')
+    // Its calls count the bad input too, so the crash shows
+    expect(await page.locator('.calls td .k-pill').allTextContents()).toEqual(['NOT FOUND', 'BAD: CRASH'])
+    await nav(page, /Overview/).click()
+    await expect.poll(() => results(page).count()).toBe(1)
+    expect(await results(page).locator('.mix').getAttribute('title')).toBe(
+      'Good input: 1 not-found\nBad input: 1 crash',
+    )
+    expect(await page.locator('.issue .hl').textContent()).toBe('TypeError: Cannot read the id')
+    await page.locator('.issue').click()
+    await expect.poll(() => page.locator('.tstep.failed summary .kind').textContent()).toBe('CRASH ON BAD INPUT')
   })
 
   test('Stop stops after the check that is running', async () => {

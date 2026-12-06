@@ -569,7 +569,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
 
   function checkFor(name) {
     if (!checks[name]) {
-      checks[name] = { name: name, kind: kindOf(name), steps: [], depth: {}, counts: {}, ms: {}, hits: {}, calls: 0, runs: 0, tries: 0, simplifying: 0, shrinking: false, latest: [], log: [], failures: [], status: 'idle', started: null, finished: null }
+      checks[name] = { name: name, kind: kindOf(name), steps: [], depth: {}, counts: {}, bad: {}, ms: {}, hits: {}, calls: 0, runs: 0, tries: 0, simplifying: 0, shrinking: false, latest: [], log: [], failures: [], status: 'idle', started: null, finished: null }
       order.push(name)
     }
     return checks[name]
@@ -599,7 +599,7 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var now = performance.now()
     if (event.type === 'flow') {
       check.kind = kindOf(event.flow)
-      check.steps = event.steps; check.counts = {}; check.ms = {}; check.hits = {}; check.calls = 0; check.runs = 0; check.tries = 0
+      check.steps = event.steps; check.counts = {}; check.bad = {}; check.ms = {}; check.hits = {}; check.calls = 0; check.runs = 0; check.tries = 0
       check.simplifying = 0; check.shrinking = false; check.latest = []; check.log = []; check.failures = []; check.status = 'running'
       check.started = Date.now(); check.finished = null
       layout(check)
@@ -615,6 +615,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       if (check.shrinking) { check.simplifying++; return schedule() }
       var counts = check.counts[event.step] || (check.counts[event.step] = {})
       counts[event.kind] = (counts[event.kind] || 0) + 1
+      // With invalidAt, the call also got bad input first, sorted apart from the good
+      if (event.bad) { var bad = check.bad[event.step] || (check.bad[event.step] = {}); bad[event.bad] = (bad[event.bad] || 0) + 1 }
       check.calls++
       if (typeof event.ms === 'number') {
         var ms = check.ms[event.step] || (check.ms[event.step] = [])
@@ -669,6 +671,13 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var t = { calls: 0 }
     KINDS.forEach(function (k) { t[k] = 0 })
     for (var s in check.counts) for (var k in check.counts[s]) { t[k] += check.counts[s][k]; t.calls += check.counts[s][k] }
+    return t
+  }
+  // Calls with bad input, by how they were sorted, across a check's steps
+  function badTotals(check) {
+    var t = { calls: 0 }
+    KINDS.forEach(function (k) { t[k] = 0 })
+    for (var s in check.bad || {}) for (var k in check.bad[s]) { t[k] += check.bad[s][k]; t.calls += check.bad[s][k] }
     return t
   }
   function statusOf(name) {
@@ -1727,9 +1736,12 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     order.forEach(function (n) { checks[n].failures.forEach(function (f, i) { all.push({ key: n + '#' + i, failure: f, check: checks[n] }) }) })
     return all
   }
+  // Whether a trace step failed on the bad input it got first, rather than on its good input
+  function failedOnBad(t) { return !!(t && t.failed && t.bad && t.bad.kind && t.bad.kind !== 'invalid' && t.bad.kind !== 'denied') }
   function thrownOf(f) {
     var failing = (f.trace || []).filter(function (t) { return t.failed })[0]
-    if (failing && failing.got && typeof failing.got === 'object' && failing.got.error) return failing.got.error
+    // What the good call got back is no use for a failure on bad input: that threw something else
+    if (failing && !failedOnBad(failing) && failing.got && typeof failing.got === 'object' && failing.got.error) return failing.got.error
     var line = f.report.split('\\n').filter(function (l) { return l.indexOf('Thrown by ') === 0 })[0]
     return line ? line.slice(line.indexOf(': ') + 2) : null
   }
@@ -2056,14 +2068,16 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var passed = ran.filter(function (n) { return checks[n].status === 'passed' }).length
     var failed = ran.filter(function (n) { return checks[n].status === 'failed' }).length
     var calls = 0, notFound = 0, times = []
-    ran.forEach(function (n) { var t = totals(checks[n]); calls += t.calls; notFound += t['not-found']; times = times.concat(allTimes(checks[n])) })
+    // Calls counts those with bad input too, as the results do; getting past "not found" is about good input
+    var good = 0
+    ran.forEach(function (n) { var t = totals(checks[n]); good += t.calls; calls += t.calls + badTotals(checks[n]).calls; notFound += t['not-found']; times = times.concat(allTimes(checks[n])) })
     var sub = el('div', { class: 'sub' }, num(ran.length) + (ran.length === 1 ? ' check run' : ' checks run') + (hasCatalog ? ' of ' + num(catalog.flows.length + catalog.endpoints.length) : ''))
     var tools = []
     if (failedNames().length) tools.push(button('Rerun ' + failedNames().length + ' failed', { class: 'btn' }, rerunFailed))
     page.appendChild(pagehead('Overview', sub, tools))
     var tiles = el('div', { class: 'tiles' })
     ;[[num(passed), 'Passed', 'good'], [num(failed), 'Failed', failed ? 'bad' : ''], [num(calls), 'Calls'],
-      [calls ? Math.round((1 - notFound / calls) * 100) + '%' : '–', 'Got past "not found"'], [ms(percentile(times, .95)), 'p95 ms']]
+      [good ? Math.round((1 - notFound / good) * 100) + '%' : '–', 'Got past "not found"'], [ms(percentile(times, .95)), 'p95 ms']]
       .forEach(function (t) { tiles.appendChild(add(el('div', { class: 'tile' }), el('div', { class: 'v ' + (t[2] || '') }, t[0]), el('div', { class: 'l' }, t[1]))) })
     page.appendChild(tiles)
     var groups = problems()
@@ -2095,18 +2109,21 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var rank = function (c) { var r = { failed: 0, running: 1, passed: 2 }[c.status]; return r === undefined ? 3 : r }
     var value = {
       status: function (r) { return rank(r.c) }, name: function (r) { return r.n }, kind: function (r) { return r.c.kind }, runs: function (r) { return -r.c.runs },
-      calls: function (r) { return -r.t.calls }, success: function (r) { return r.t.calls ? r.t.success / r.t.calls : 2 }, p95: function (r) { return -(r.p95 || 0) },
+      calls: function (r) { return -(r.t.calls + badTotals(r.c).calls) }, success: function (r) { return r.t.calls ? r.t.success / r.t.calls : 2 }, p95: function (r) { return -(r.p95 || 0) },
       finished: function (r) { return -(r.c.finished || r.c.started || 0) },
     }[sortBy.key]
     rows.sort(function (a, b) { var x = value(a), y = value(b); return (x < y ? -1 : x > y ? 1 : 0) * sortBy.dir })
     rows.forEach(function (r, i) {
       var tr = el('tr', { tabindex: '0', class: cursor === i ? 'cursor' : undefined, 'data-name': r.n })
-      var mix = el('div', { class: 'mix', title: KINDS.filter(function (k) { return r.t[k] }).map(function (k) { return r.t[k] + ' ' + k }).join(', ') })
-      KINDS.forEach(function (k) { if (r.t[k]) mix.appendChild(el('i', { style: 'width:' + (r.t[k] / r.t.calls * 100) + '%;background:' + colour(k) })) })
+      // Every call, with good input and bad, so a crash on bad input shows
+      var b = badTotals(r.c), all = r.t.calls + b.calls
+      var listed = function (t) { return KINDS.filter(function (k) { return t[k] }).map(function (k) { return t[k] + ' ' + k }).join(', ') }
+      var mix = el('div', { class: 'mix', title: b.calls ? 'Good input: ' + listed(r.t) + '\\nBad input: ' + listed(b) : listed(r.t) })
+      KINDS.forEach(function (k) { if (r.t[k] + b[k]) mix.appendChild(el('i', { style: 'width:' + ((r.t[k] + b[k]) / all * 100) + '%;background:' + colour(k) })) })
       var never = r.c.status !== 'running' && r.t.calls > 0 && !r.t.success && !r.c.failures.length
       add(tr, add(el('td'), statusPill(r.c.status)), el('td', { class: 'name', title: r.n }, r.n), add(el('td'), el('span', { class: 'tag' }, r.c.kind)),
-        el('td', {}, num(r.c.runs)), el('td', {}, num(r.t.calls)), add(el('td'), mix),
-        never ? el('td', { class: 'warn', title: 'No call succeeded: open the check for why' }, '0% ⚠') : el('td', {}, r.t.calls ? Math.round(r.t.success / r.t.calls * 100) + '%' : '–'),
+        el('td', {}, num(r.c.runs)), el('td', b.calls ? { title: num(r.t.calls) + ' with good input, ' + num(b.calls) + ' with bad' } : {}, num(all)), add(el('td'), mix),
+        never ? el('td', { class: 'warn', title: 'No call succeeded: open the check for why' }, '0% ⚠') : el('td', { title: 'Of the calls with good input' }, r.t.calls ? Math.round(r.t.success / r.t.calls * 100) + '%' : '–'),
         el('td', {}, ms(r.p95)), el('td', { class: 'muted' }, r.c.status === 'running' ? 'running' : ago(r.c.finished)))
       tr.onclick = function () { go('check', r.n) }
       tr.onkeydown = function (e) { if (e.key === 'Enter') tr.onclick() }
@@ -2201,13 +2218,15 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     var key = item.key + '/' + t.step
     var open = openTrace[key] !== undefined ? openTrace[key] : t.failed
     var d = el('details', { class: 'tstep' + (t.failed ? ' failed' : ''), open: open })
-    var icon = { success: '✓', crash: '!', skipped: '–', 'not-run': '·' }[t.kind] || '×'
+    // A step that failed on its bad input shows how that was sorted, not how its good input went
+    var onBad = failedOnBad(t), kind = onBad ? t.bad.kind : t.kind
+    var icon = { success: '✓', crash: '!', skipped: '–', 'not-run': '·' }[kind] || '×'
     var summary = el('summary')
     add(summary,
-      add(el('span', { class: 'ic', style: 'background:' + colour(t.kind) }, icon)),
+      add(el('span', { class: 'ic', style: 'background:' + colour(kind) }, icon)),
       el('span', { class: 'num' }, String(t.step).padStart(2, '0')),
       add(el('span', { class: 'what' }), document.createTextNode(t.endpoint + ' '), el('span', { class: 'as' }, 'as ' + t.as + (t.expect !== 'any' ? ', expects ' + t.expect : ''))),
-      el('span', { class: 'kind', style: 'color:' + colour(t.kind) }, SHORT[t.kind] || t.kind),
+      el('span', { class: 'kind', style: 'color:' + colour(kind) }, (SHORT[kind] || kind) + (onBad ? ' ON BAD INPUT' : '')),
       el('span', { class: 'ms' }, typeof t.ms === 'number' ? ms(t.ms) + ' ms' : ''))
     d.appendChild(summary)
     d.addEventListener('toggle', function () { openTrace[key] = d.open })
@@ -2220,12 +2239,13 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
     if (t.bad) {
       body.appendChild(add(el('div', { class: 'io' }),
         add(el('div'), add(el('h4'), document.createTextNode('Bad input, breaking ' + (t.bad.path || 'the input'))), jsonBox(t.bad.sent, 'bad input')),
-        add(el('div'), el('h4', {}, 'Sorted as'), el('div', { class: 'ann' }, t.bad.kind || 'not sent'))))
+        add(el('div'), el('h4', {}, 'Sorted as'), el('div', { class: 'ann', style: t.bad.kind ? 'color:' + colour(t.bad.kind) : '' }, t.bad.kind || 'not sent'))))
     }
     if (t.sent !== undefined || t.got !== undefined) {
+      var then = t.bad ? 'Then good input, sorted as ' + t.kind : null
       body.appendChild(add(el('div', { class: 'io' }),
-        add(el('div'), el('h4', {}, 'Sent'), jsonBox(t.sent, 'what step ' + t.step + ' sent')),
-        add(el('div'), el('h4', {}, 'Got back'), jsonBox(t.got, 'what step ' + t.step + ' got back'))))
+        add(el('div'), el('h4', {}, then ? 'Sent good input' : 'Sent'), jsonBox(t.sent, 'what step ' + t.step + ' sent')),
+        add(el('div'), el('h4', {}, then ? 'Got back, sorted as ' + t.kind : 'Got back'), jsonBox(t.got, 'what step ' + t.step + ' got back'))))
     }
     if (body.childNodes.length) d.appendChild(body)
     return d
@@ -2354,7 +2374,8 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       var key = check.name + '#' + e.seq
       var tr = el('tr', { tabindex: '0', class: openCall[key] ? 'expanded' : undefined, 'aria-expanded': String(!!openCall[key]) })
       add(tr, el('td', {}, String(e.run)), el('td', {}, String(e.step).padStart(2, '0')), el('td', {}, step.endpoint || ''), el('td', {}, step.as || ''))
-      tr.appendChild(add(el('td'), el('span', { class: 'k-pill', style: 'color:' + colour(e.kind) + ';background:color-mix(in srgb, ' + colour(e.kind) + ' 14%, transparent)' }, SHORT[e.kind])))
+      var pill = function (kind, text) { return el('span', { class: 'k-pill', style: 'color:' + colour(kind) + ';background:color-mix(in srgb, ' + colour(kind) + ' 14%, transparent)' }, text) }
+      tr.appendChild(add(el('td'), pill(e.kind, SHORT[e.kind]), e.bad ? document.createTextNode(' ') : null, e.bad ? pill(e.bad, 'BAD: ' + SHORT[e.bad]) : null))
       add(tr, el('td', {}, typeof e.ms === 'number' ? ms(e.ms) : ''), el('td', { class: 'sent', title: e.sent || e.reason || '' }, e.sent || e.reason || ''))
       tr.onclick = function () { openCall[key] = !openCall[key]; schedule() }
       tr.onkeydown = function (ev) { if (ev.key === 'Enter') tr.onclick() }
@@ -2385,14 +2406,21 @@ pre.code { margin: 0; padding: 12px 14px; font: 11.5px/1.6 var(--mono); color: v
       .forEach(function (t) { tiles.appendChild(add(el('div', { class: 'itile' }), el('div', { class: 'v' }, t[0]), el('div', { class: 'l' }, t[1]))) })
     box.appendChild(tiles)
     box.appendChild(add(el('div', { class: 'isec' }), el('h4', {}, 'Times'), histogram(times)))
-    var out = add(el('div', { class: 'isec' }), el('h4', {}, 'How its calls were sorted'))
-    KINDS.forEach(function (k) {
-      var r = add(el('div', { class: 'orow' }), el('span', { style: 'color:' + colour(k) }, k))
-      r.appendChild(add(el('div', { class: 'bar' }), el('i', { style: 'width:' + (total ? (counts[k] || 0) / total * 100 : 0) + '%;background:' + colour(k) })))
-      r.appendChild(el('span', { style: 'text-align:right' }, num(counts[k] || 0)))
-      out.appendChild(r)
-    })
-    box.appendChild(out)
+    var sorted = function (title, counts) {
+      var total = KINDS.reduce(function (s, k) { return s + (counts[k] || 0) }, 0)
+      var out = add(el('div', { class: 'isec' }), el('h4', {}, title))
+      KINDS.forEach(function (k) {
+        var r = add(el('div', { class: 'orow' }), el('span', { style: 'color:' + colour(k) }, k))
+        r.appendChild(add(el('div', { class: 'bar' }), el('i', { style: 'width:' + (total ? (counts[k] || 0) / total * 100 : 0) + '%;background:' + colour(k) })))
+        r.appendChild(el('span', { style: 'text-align:right' }, num(counts[k] || 0)))
+        out.appendChild(r)
+      })
+      return out
+    }
+    var bad = (check.bad || {})[step.step]
+    box.appendChild(sorted(bad ? 'How its calls with good input were sorted' : 'How its calls were sorted', counts))
+    // Bad input must come back invalid or denied; anything else is what failed
+    if (bad) box.appendChild(sorted('And those with bad input', bad))
     return box
   }
   function histogram(values) {

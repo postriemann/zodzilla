@@ -214,28 +214,28 @@ exports[`the page, page by page > an endpoint whose calls never succeeded 1`] = 
         - columnheader "ms"
         - columnheader "Sent"
     - rowgroup:
-      - 'row "3 01 items.get owner NOT FOUND 5.0 {\\"id\\":\\"00000000-0000-4000-8000-000000000093\\"}"':
+      - 'row "3 01 items.get owner NOT FOUND BAD: INVALID 5.0 {\\"id\\":\\"00000000-0000-4000-8000-000000000093\\"}"':
         - cell "3"
         - cell "01"
         - cell "items.get"
         - cell "owner"
-        - cell "NOT FOUND"
+        - 'cell "NOT FOUND BAD: INVALID"'
         - cell "5.0"
         - 'cell "{\\"id\\":\\"00000000-0000-4000-8000-000000000093\\"}"'
-      - 'row "2 01 items.get owner NOT FOUND 4.0 {\\"id\\":\\"00000000-0000-4000-8000-000000000092\\"}"':
+      - 'row "2 01 items.get owner NOT FOUND BAD: INVALID 4.0 {\\"id\\":\\"00000000-0000-4000-8000-000000000092\\"}"':
         - cell "2"
         - cell "01"
         - cell "items.get"
         - cell "owner"
-        - cell "NOT FOUND"
+        - 'cell "NOT FOUND BAD: INVALID"'
         - cell "4.0"
         - 'cell "{\\"id\\":\\"00000000-0000-4000-8000-000000000092\\"}"'
-      - 'row "1 01 items.get owner NOT FOUND 3.0 {\\"id\\":\\"00000000-0000-4000-8000-000000000091\\"}"':
+      - 'row "1 01 items.get owner NOT FOUND BAD: INVALID 3.0 {\\"id\\":\\"00000000-0000-4000-8000-000000000091\\"}"':
         - cell "1"
         - cell "01"
         - cell "items.get"
         - cell "owner"
-        - cell "NOT FOUND"
+        - 'cell "NOT FOUND BAD: INVALID"'
         - cell "3.0"
         - 'cell "{\\"id\\":\\"00000000-0000-4000-8000-000000000091\\"}"'
   - complementary "Step 1":
@@ -244,8 +244,10 @@ exports[`the page, page by page > an endpoint whose calls never succeeded 1`] = 
     - text: as owner · expects any 3 Calls 0% Success 0 Crashes 4.0 p50 ms 5.0 p95 ms 5.0 p99 ms
     - heading "Times" [level=4]
     - img: 0 ms 5.0 ms
-    - heading "How its calls were sorted" [level=4]
+    - heading "How its calls with good input were sorted" [level=4]
     - text: success 0 denied 0 not-found 3 invalid 0 refused 0 crash 0 skipped 0
+    - heading "And those with bad input" [level=4]
+    - text: success 0 denied 0 not-found 0 invalid 3 refused 0 crash 0 skipped 0
   - complementary "Links":
     - text: Links through the ids it takes and makes
     - heading "Takes" [level=4]
@@ -567,7 +569,7 @@ exports[`the page, page by page > the overview, after three checks 2`] = `
   - heading "Overview" [level=1]
   - text: 3 checks run of 6
   - button "Rerun 1 failed"
-  - text: 2 Passed 1 Failed 14 Calls 79% Got past "not found" 14 p95 ms
+  - text: 2 Passed 1 Failed 17 Calls 79% Got past "not found" 14 p95 ms
   - heading "Failures See them all ›" [level=2]:
     - text: Failures
     - button "See them all ›"
@@ -614,12 +616,12 @@ exports[`the page, page by page > the overview, after three checks 2`] = `
         - cell "100%"
         - cell "14"
         - cell "just now"
-      - row "PASSED items.get endpoint 3 3 0% ⚠ 5.0 just now":
+      - row "PASSED items.get endpoint 3 6 0% ⚠ 5.0 just now":
         - cell "PASSED"
         - cell "items.get"
         - cell "endpoint"
         - cell "3"
-        - cell "3"
+        - cell "6"
         - cell
         - cell "0% ⚠"
         - cell "5.0"

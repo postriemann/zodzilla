@@ -1,3 +1,4 @@
+import { request } from 'node:http'
 import { afterEach, describe, expect, test } from 'vitest'
 import * as z from 'zod'
 import { view, type View } from '../src/view.js'
@@ -288,6 +289,39 @@ describe('choosing checks in the page', () => {
     const unknown = await run(live.url, token, { flows: ['rm -rf'], endpoints: [] })
     expect(unknown.status).toBe(400)
     expect(await unknown.json()).toEqual({ error: 'No flow called "rm -rf"' })
+  })
+
+  test('turns away a page that says its origin is null, as a sandboxed frame does, and stays up', async () => {
+    live = await view({ checks: { flows: [notes()] } })
+    const token = await tokenOf(live.url)
+    const sandboxed = await fetch(`${live.url}stop`, {
+      method: 'POST',
+      headers: { 'x-zodzilla-token': token, origin: 'null' },
+    })
+    expect(sandboxed.status).toBe(403)
+    expect((await fetch(`${live.url}catalog`)).status).toBe(200)
+  })
+
+  test('only answers to its own address, so a site that points its name at loopback gets nothing', async () => {
+    live = await view({ checks: { flows: [notes()] } })
+    const { port } = new URL(live.url)
+    // fetch won't send a Host of its own choosing, which is what a rebound name looks like
+    const get = (path: string, host: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        request({ host: '127.0.0.1', port, path, headers: { host } }, (response) => {
+          let body = ''
+          response.on('data', (chunk) => (body += chunk))
+          response.on('end', () => resolve({ status: response.statusCode!, body }))
+        })
+          .on('error', reject)
+          .end()
+      })
+    for (const path of ['/', '/catalog', '/export.json']) {
+      const elsewhere = await get(path, `attacker.example:${port}`)
+      expect(elsewhere.status).toBe(403)
+      expect(elsewhere.body).not.toMatch(/data-token|notes/)
+    }
+    expect((await get('/', `localhost:${port}`)).body).toMatch(/data-token/)
   })
 
   test('one run at a time', async () => {

@@ -166,7 +166,16 @@ export async function view({
 
   let resolveClosed!: () => void
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve))
+  // A request must name the view by its own address. A site that points its own name at loopback, to get round the
+  // browser keeping sites apart, still sends that name, so gets nothing: not the page, its token, or the results
+  let ownHosts: string[] = []
   const server = createServer((request, response) => {
+    if (!ownHosts.includes(request.headers.host ?? '')) {
+      response
+        .writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+        .end('This view only answers to its own address')
+      return
+    }
     const path = new URL(request.url ?? '/', 'http://localhost').pathname
     if (request.method === 'GET' && path === '/') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
@@ -224,7 +233,7 @@ export async function view({
     ) {
       // Only the page itself may start checks: other sites can't send its token, or a custom header without asking
       const origin = request.headers.origin
-      const own = origin === undefined || new URL(origin).host === request.headers.host
+      const own = origin === undefined || hostOf(origin) === request.headers.host
       if (!own || request.headers['x-zodzilla-token'] !== token)
         return json(response, 403, { error: "Only this view's own page can do that" })
       if (path === '/stop') {
@@ -303,6 +312,7 @@ export async function view({
   })
   if (!keepOpen) server.unref()
   const { port: bound } = server.address() as AddressInfo
+  ownHosts = ['127.0.0.1', 'localhost', '[::1]'].map((name) => `${name}:${bound}`)
   const close = async () => {
     for (const client of clients) client.end()
     clients.clear()
@@ -390,6 +400,15 @@ function byName<T extends { name: string }>(items: readonly T[], what: string): 
     out.set(item.name, item)
   }
   return out
+}
+
+/** An origin's host, or nothing for one that isn't a URL, like the null a sandboxed frame sends */
+function hostOf(origin: string): string | undefined {
+  try {
+    return new URL(origin).host
+  } catch {
+    return undefined
+  }
 }
 
 function readJson(request: IncomingMessage): Promise<unknown> {
