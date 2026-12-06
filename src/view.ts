@@ -2,7 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { type ChainsOptions, checkChains } from './chains.js'
 import { type Flow, type FlowEvent, type FlowOptions, checkFlow, flow as defineFlow } from './flow.js'
-import { ZodzillaError } from './internal.js'
+import { type FlowSpec, flowFromSpec } from './flow-spec.js'
+import { type Schema, accepts, defOf, describeSchema, ZodzillaError } from './internal.js'
+import { idLike } from './isolation.js'
+import { kindOfKey, resourceOf } from './links.js'
 import { PAGE } from './view-page.js'
 import { Summary } from './view-summary.js'
 import { CheckFailure } from './runner.js'
@@ -28,6 +31,8 @@ export interface ViewChecks {
   endpoints?: readonly Endpoint[]
   /** Options for every check the page starts, like actors */
   options?: Omit<FlowOptions & ChainsOptions, 'onEvent' | 'name'>
+  /** A JSON file to keep flows made in the page in, read when the view starts and written as they change */
+  flowsFile?: string
 }
 
 /** A page that shows checks live as they run, and with `checks`, starts them */
@@ -70,6 +75,39 @@ export async function view({
   }
   const flows = byName(checks?.flows ?? [], 'flows')
   const endpoints = byName(checks?.endpoints ?? [], 'endpoints')
+  const actors = Object.keys(checks?.options?.actors ?? { anyone: undefined })
+  // Flows made in the page, by name, as their specs, alongside the flows from code
+  const specs = new Map<string, FlowSpec>()
+  const make = (spec: FlowSpec): Flow => {
+    const made = flowFromSpec(spec, [...endpoints.values()])
+    for (const [i, step] of spec.steps.entries()) {
+      if (step.as !== undefined && !actors.includes(step.as)) {
+        throw new ZodzillaError(
+          `${made.name}: step ${i + 1} is as '${step.as}', which isn't one of the actors: ${actors.join(', ')}`,
+        )
+      }
+    }
+    return made
+  }
+  const { flowsFile } = checks ?? {}
+  if (flowsFile) {
+    for (const spec of await readSpecs(flowsFile)) {
+      try {
+        flows.set(spec.name, make(spec))
+        specs.set(spec.name, spec)
+      } catch (error) {
+        console.warn(
+          `zodzilla/view: skipped a flow in ${flowsFile}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+  }
+  const saveSpecs = async () => {
+    if (!flowsFile) return
+    const { writeFile } = await import('node:fs/promises')
+    const file = { format: 'zodzilla-flow-specs', version: 1, flows: [...specs.values()] }
+    await writeFile(flowsFile, `${JSON.stringify(file, null, 2)}\n`)
+  }
   const token = crypto.randomUUID()
   const history: (FlowEvent | JobEvent)[] = []
   const clients = new Set<ServerResponse>()
@@ -158,13 +196,20 @@ export async function view({
         flows: [...flows.values()].map((flow) => ({
           name: flow.name,
           steps: flow.steps.map((step, i) => ({ step: i + 1, endpoint: step.endpoint.name })),
+          editable: specs.has(flow.name),
+          ...(specs.has(flow.name) ? { spec: specs.get(flow.name) } : {}),
         })),
-        endpoints: [...endpoints.keys()].map((name) => ({ name })),
+        endpoints: [...endpoints.values()].map((endpoint) => ({
+          name: endpoint.name,
+          resource: resourceOf(endpoint.name),
+          fields: fieldsOf(endpoint),
+        })),
+        actors,
         running,
       })
       return
     }
-    if (request.method === 'POST' && ['/run', '/stop', '/finish'].includes(path)) {
+    if (request.method === 'POST' && ['/run', '/stop', '/finish', '/flows', '/flows/delete'].includes(path)) {
       // Only the page itself may start checks: other sites can't send its token, or a custom header without asking
       const origin = request.headers.origin
       const own = origin === undefined || new URL(origin).host === request.headers.host
@@ -177,6 +222,45 @@ export async function view({
       if (path === '/finish') {
         json(response, 200, { finished: true })
         void close()
+        return
+      }
+      if (path === '/flows' || path === '/flows/delete') {
+        void readJson(request).then(
+          async (body) => {
+            if (path === '/flows/delete') {
+              const { name } = (body ?? {}) as { name?: unknown }
+              if (typeof name !== 'string' || !specs.has(name)) {
+                return json(response, 400, { error: `There's no flow made in the page called ${JSON.stringify(name)}` })
+              }
+              specs.delete(name)
+              flows.delete(name)
+              await saveSpecs()
+              return json(response, 200, { deleted: name })
+            }
+            const { spec, replaces } = (body ?? {}) as { spec?: FlowSpec; replaces?: unknown }
+            try {
+              const made = make(spec as FlowSpec)
+              if (flows.has(made.name) && !specs.has(made.name)) {
+                return json(response, 400, {
+                  error: `A flow in your code is already called ${JSON.stringify(made.name)}`,
+                })
+              }
+              // Renaming a flow made in the page replaces it
+              if (typeof replaces === 'string' && replaces !== made.name && specs.has(replaces)) {
+                specs.delete(replaces)
+                flows.delete(replaces)
+              }
+              flows.set(made.name, made)
+              specs.set(made.name, { ...(spec as FlowSpec), name: made.name })
+              await saveSpecs()
+              json(response, 200, { saved: made.name })
+            } catch (error) {
+              if (!(error instanceof ZodzillaError)) throw error
+              json(response, 400, { error: error.message })
+            }
+          },
+          (error: unknown) => json(response, 400, { error: String(error instanceof Error ? error.message : error) }),
+        )
         return
       }
       void readJson(request).then(
@@ -238,6 +322,42 @@ function pick(
     return 'numRuns should be a whole number from 1 to 100000'
   }
   return { flows: f as string[], endpoints: e as string[], mode, numRuns: numRuns as number | undefined }
+}
+
+/** What the page's editor needs to know of an endpoint's input: its fields, when it's an object */
+function fieldsOf(endpoint: Endpoint) {
+  let schema: Schema = endpoint.input
+  for (let depth = 0; depth < 10; depth++) {
+    const def = defOf(schema)
+    if (def.type === 'object') {
+      const resource = resourceOf(endpoint.name)
+      return Object.entries(def.shape).map(([name, field]) => {
+        const type = describeSchema(field)
+        const kind = kindOfKey(name, resource)
+        const isId = idLike(field, name, { description: type })
+        return { name, type, optional: accepts(field, undefined), idLike: isId, ...(isId && kind ? { kind } : {}) }
+      })
+    }
+    if (def.type === 'pipe') schema = def.in
+    else if ('innerType' in def) schema = def.innerType as Schema
+    else return []
+  }
+  return []
+}
+
+async function readSpecs(file: string): Promise<FlowSpec[]> {
+  const { readFile } = await import('node:fs/promises')
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch {
+    return []
+  }
+  const parsed = JSON.parse(text) as { format?: unknown; flows?: unknown }
+  if (parsed.format !== 'zodzilla-flow-specs' || !Array.isArray(parsed.flows)) {
+    throw new ZodzillaError(`${file} isn't a file of flows zodzilla/view saved`)
+  }
+  return parsed.flows as FlowSpec[]
 }
 
 function byName<T extends { name: string }>(items: readonly T[], what: string): Map<string, T> {

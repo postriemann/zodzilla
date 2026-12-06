@@ -172,22 +172,35 @@ describe('choosing checks in the page', () => {
       body: JSON.stringify(body),
     })
 
-  test('lists the flows and endpoints it was given', async () => {
-    live = await view({ checks: { flows: [notes()], endpoints: itemEndpoints() } })
-    const catalog = await (await fetch(`${live.url}catalog`)).json()
-    expect(catalog).toEqual({
-      flows: [
-        {
-          name: 'notes',
-          steps: [
-            { step: 1, endpoint: 'notes.create' },
-            { step: 2, endpoint: 'notes.get' },
-          ],
-        },
-      ],
-      endpoints: [{ name: 'items.create' }, { name: 'items.get' }],
-      running: false,
+  test("lists the flows and endpoints it was given, with each endpoint's fields and the actors", async () => {
+    live = await view({
+      checks: { flows: [notes()], endpoints: itemEndpoints(), options: { actors: { owner: {}, guest: {} } } },
     })
+    const catalog = await (await fetch(`${live.url}catalog`)).json()
+    expect(catalog.flows).toEqual([
+      {
+        name: 'notes',
+        steps: [
+          { step: 1, endpoint: 'notes.create' },
+          { step: 2, endpoint: 'notes.get' },
+        ],
+        editable: false,
+      },
+    ])
+    expect(catalog.endpoints).toEqual([
+      {
+        name: 'items.create',
+        resource: 'item',
+        fields: [{ name: 'name', type: 'string', optional: false, idLike: false }],
+      },
+      {
+        name: 'items.get',
+        resource: 'item',
+        fields: [{ name: 'id', type: 'uuid string', optional: false, idLike: true, kind: 'item' }],
+      },
+    ])
+    expect(catalog.actors).toEqual(['owner', 'guest'])
+    expect(catalog.running).toBe(false)
   })
 
   test('runs the flows you pick, streaming them like any other check', async () => {
@@ -293,5 +306,103 @@ describe('exporting results as JSON', () => {
     expect(one.checks.map((c: { name: string }) => c.name)).toEqual(['notes'])
     const none = await (await fetch(`${live.url}export.json?check=other`)).json()
     expect(none.checks).toEqual([])
+  })
+})
+
+describe('making flows in the page', () => {
+  let live: View | undefined
+  afterEach(async () => {
+    await live?.close()
+    live = undefined
+  })
+
+  const Item = z.object({ name: z.string() })
+  const ItemId = z.object({ id: z.uuid() })
+  function itemEndpoints() {
+    const store = new Set<string>()
+    return [
+      zz.endpoint('items.create', Item, () => {
+        const id = crypto.randomUUID()
+        store.add(id)
+        return { id }
+      }),
+      zz.endpoint('items.get', ItemId, (input) => {
+        if (!store.has(ItemId.parse(input).id)) throw Object.assign(new Error('Not found'), { status: 404 })
+        return { id: input.id }
+      }),
+    ]
+  }
+  const spec: zz.FlowSpec = {
+    name: 'make then read',
+    steps: [
+      { endpoint: 'items.create' },
+      { endpoint: 'items.get', expect: 'success', input: { id: { $ref: { step: 1, path: ['id'] } } } },
+    ],
+  }
+  const tokenOf = async (url: string) => /data-token="([0-9a-f-]+)"/.exec(await (await fetch(url)).text())![1]!
+  const send = (url: string, token: string, path: string, body: unknown) =>
+    fetch(url + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-zodzilla-token': token },
+      body: JSON.stringify(body),
+    })
+
+  test('saves a flow made in the page, lists it, and runs it', async () => {
+    live = await view({ checks: { endpoints: itemEndpoints(), options: { numRuns: 4 } } })
+    const token = await tokenOf(live.url)
+    expect((await send(live.url, token, 'flows', { spec })).status).toBe(200)
+    const catalog = await (await fetch(`${live.url}catalog`)).json()
+    expect(catalog.flows).toEqual([
+      {
+        name: 'make then read',
+        steps: [
+          { step: 1, endpoint: 'items.create' },
+          { step: 2, endpoint: 'items.get' },
+        ],
+        editable: true,
+        spec,
+      },
+    ])
+    const idle = (seen: zz.FlowEvent[]) => seen.some((event) => (event as { state?: string }).state === 'idle')
+    const watching = events(`${live.url}events`, idle)
+    await send(live.url, token, 'run', { flows: ['make then read'], endpoints: [] })
+    const seen = await watching
+    expect(seen.find((event) => event.type === 'done')).toMatchObject({ flow: 'make then read', passed: true })
+  })
+
+  test("says what's wrong with a flow it can't save", async () => {
+    live = await view({ checks: { flows: [notes()], endpoints: itemEndpoints(), options: { actors: { owner: {} } } } })
+    const token = await tokenOf(live.url)
+    const bad = await send(live.url, token, 'flows', { spec: { name: 'x', steps: [{ endpoint: 'nope' }] } })
+    expect(bad.status).toBe(400)
+    expect((await bad.json()).error).toMatch(/step 1 calls nope/)
+    const stranger = await send(live.url, token, 'flows', {
+      spec: { name: 'x', steps: [{ endpoint: 'items.create', as: 'mallory' }] },
+    })
+    expect((await stranger.json()).error).toMatch(/x: step 1 is as 'mallory', which isn't one of the actors: owner/)
+    const taken = await send(live.url, token, 'flows', { spec: { ...spec, name: 'notes' } })
+    expect((await taken.json()).error).toMatch(/A flow in your code is already called "notes"/)
+  })
+
+  test('deletes a flow made in the page, but not one from code', async () => {
+    live = await view({ checks: { flows: [notes()], endpoints: itemEndpoints() } })
+    const token = await tokenOf(live.url)
+    await send(live.url, token, 'flows', { spec })
+    expect((await send(live.url, token, 'flows/delete', { name: 'make then read' })).status).toBe(200)
+    expect((await send(live.url, token, 'flows/delete', { name: 'notes' })).status).toBe(400)
+    const catalog = await (await fetch(`${live.url}catalog`)).json()
+    expect(catalog.flows.map((f: { name: string }) => f.name)).toEqual(['notes'])
+  })
+
+  test('keeps flows made in the page in flowsFile, for next time', async () => {
+    const file = `${(await import('node:os')).tmpdir()}/zodzilla-flows-${crypto.randomUUID()}.json`
+    live = await view({ checks: { endpoints: itemEndpoints(), flowsFile: file } })
+    await send(live.url, await tokenOf(live.url), 'flows', { spec })
+    await live.close()
+    live = await view({ checks: { endpoints: itemEndpoints(), flowsFile: file } })
+    const catalog = await (await fetch(`${live.url}catalog`)).json()
+    expect(catalog.flows.map((f: { name: string }) => f.name)).toEqual(['make then read'])
+    const saved = JSON.parse((await import('node:fs')).readFileSync(file, 'utf8'))
+    expect(saved).toEqual({ format: 'zodzilla-flow-specs', version: 1, flows: [spec] })
   })
 })
