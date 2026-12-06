@@ -73,10 +73,30 @@ describe('isolation', () => {
     await zz.suite(endpoints, options)
   })
 
-  test('seeds before the suite and before each attacker pass, on endpoints that can write', async () => {
+  test('seeds before the suite and before each attacker pass', async () => {
     const { endpoints, options, seeds } = setup(false)
     await zz.suite(endpoints, { ...options, numRuns: 10 })
-    expect(seeds()).toBe(1 + 2)
+    expect(seeds()).toBe(1 + endpoints.length)
+  })
+
+  test("only the attacker gets the victim's ids", async () => {
+    const ids = ['11111111-1111-4111-8111-111111111111']
+    const got = { a: 0, b: 0, c: 0 }
+    const Look = z.object({ id: z.uuid() })
+    const endpoint: Endpoint = {
+      name: 'look',
+      input: Look,
+      call: (input, actor) => {
+        if (Look.parse(input).id === ids[0]) got[actor.name as keyof typeof got]++
+      },
+    }
+    await zz.suite([endpoint], {
+      actors: { a: 1, b: 2, c: 3 },
+      isolation: { attacker: 'a', victim: 'b', snapshot: () => null, foreignIds: () => ids },
+      numRuns: 200,
+    })
+    expect(got.a).toBeGreaterThan(20)
+    expect(got.b + got.c).toBe(0)
   })
 
   test("mixes the victim's ids into the attacker's id-like fields, about a quarter of the time", async () => {
@@ -87,7 +107,7 @@ describe('isolation', () => {
       name: 'look',
       input: Input,
       kind: 'read',
-      call: (input) => void seen.push(Input.parse(input)),
+      call: (input, actor) => void (actor.name === 'a' && seen.push(Input.parse(input))),
     }
     await zz.suite([endpoint], {
       actors: { a: 1, b: 2 },

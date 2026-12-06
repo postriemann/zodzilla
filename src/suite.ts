@@ -485,8 +485,10 @@ async function checkEndpoint(
         }
       : merged
   const attacker = isolation?.attackerRef
-  // Where calls can change data, the attacker gets a pass of its own, so the victim's snapshot sees only its calls
-  const ownPass = attacker !== undefined && (endpoint.kind ?? 'write') === 'write'
+  // The attacker gets a pass of its own, with the victim's ids in its inputs, and where calls can change data,
+  // between two snapshots of the victim's data. The other actors get the same inputs without them
+  const ownPass = attacker !== undefined
+  const watchesData = ownPass && (endpoint.kind ?? 'write') === 'write'
   const shared = ownPass ? actors.filter((actor) => actor !== attacker) : actors
   const planned = merged.numRuns ?? fc.readConfigureGlobal().numRuns ?? 100
   const environment = fromEnvironment(name, merged)
@@ -583,7 +585,7 @@ async function checkEndpoint(
     if (shared.length) {
       ran = await runPass(
         'valid',
-        valid(endpoint.input, making(isolation?.victimNow.ids ?? [])),
+        valid(endpoint.input, merged),
         goodExamples,
         async (value) => {
           for (const actor of shared) {
@@ -662,6 +664,7 @@ async function checkEndpoint(
           outcomes,
           judge,
           guard,
+          watchesData,
         },
         deadline,
       )
@@ -683,9 +686,9 @@ async function checkEndpoint(
 }
 
 /**
- * The attacker's own pass on an endpoint that can write: on freshly seeded data, the same inputs as the other
- * actors got, with the victim's ids mixed in. If the victim's snapshot changed by the end, it replays the pass
- * call by call, seeding before each, to find and simplify the first call that changes it
+ * The attacker's own pass on an endpoint: on freshly seeded data, the same inputs as the other actors got,
+ * with the victim's ids mixed in. On an endpoint that can write, if the victim's snapshot changed by the end,
+ * it replays the pass call by call, seeding before each, to find and simplify the first call that changes it
  */
 async function attack(
   endpoint: Endpoint,
@@ -699,6 +702,8 @@ async function attack(
     outcomes: Record<string, OutcomeCounts>
     judge: (called: Called, actor: ActorRef, input: unknown) => void
     guard: Offline | undefined
+    /** Whether to compare the victim's data before and after: not on reads */
+    watchesData: boolean
   },
   deadline: number | undefined,
 ): Promise<Ran> {
@@ -707,7 +712,7 @@ async function attack(
   const { settings, found } = pass
   const fresh = await isolation.reseed()
   const inputs = valid(endpoint.input, pass.making(fresh.ids))
-  const before = await isolation.snapshot()
+  const before = pass.watchesData ? await isolation.snapshot() : undefined
   const ran = await runPass(
     'attacker',
     inputs,
@@ -721,6 +726,7 @@ async function attack(
     settings,
     found,
   )
+  if (!pass.watchesData) return ran
   const changed = changes(before, await isolation.snapshot())
   if (!changed.length && settings.replay?.pass !== 'isolation') return ran
 

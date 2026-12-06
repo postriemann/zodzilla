@@ -86,7 +86,7 @@ Endpoints run one after another, each in up to three passes:
 
 1. **Good input.** Each generated input runs as every actor, in order. Sharing inputs keeps the number of runs the same as `zz.check`'s. An input fails if any actor's call crashes, or breaks what `access` expects.
 2. **Bad input.** Each bad input runs as one actor: the first that `access` allows, or else the first that isn't denied. It must classify as `invalid`, or `denied`, since an endpoint may check permissions before it validates input. Anything else, `success` included, fails.
-3. **The attacker,** with `isolation`, on endpoints that aren't reads. See below. On reads, the attacker runs in the good-input pass like any other actor.
+3. **The attacker,** with `isolation`. See below. The good-input pass leaves the attacker out.
 
 Bad input runs as one actor, not each, because running it as every actor would multiply the runs for little gain: rejecting bad input rarely depends on who's asking.
 
@@ -125,7 +125,7 @@ isolation?: {
 
 ### Foreign ids
 
-`foreignIds` are mixed into every good input, at id-like fields, a quarter of the time each, and only where the schema accepts them. A field is id-like if its name is `id`, or ends in `Id` or `_id`, or it's a string in an id format: UUID, GUID, CUID, CUID2, ULID, nanoid, XID or KSUID. `idLike` replaces that rule.
+`foreignIds` are mixed into the attacker's good inputs, at id-like fields, a quarter of the time each, and only where the schema accepts them. Only the attacker gets them: given to the victim, they'd let its own calls reach its own records, which proves nothing, and would let single calls reach code that only sequences should. A field is id-like if its name is `id`, or ends in `Id` or `_id`, or it's a string in an id format: UUID, GUID, CUID, CUID2, ULID, nanoid, XID or KSUID. `idLike` replaces that rule.
 
 A quarter is the share that finds a cross-tenant bug within about 20 runs when the victim has a handful of ids of different kinds. A bug usually needs the right kind of id in one field, so with five foreign ids, each run has about a one in 20 chance of the one that matters. More than a quarter would crowd out the made-up ids that the rest of the checks need.
 
@@ -141,7 +141,7 @@ Reports never print a secret. Every secret is masked everywhere in a suite's rep
 
 **Change from the brief:** the brief takes the victim's snapshot once before the suite, and compares after each write. But actors other than the attacker change things too: the victim's own calls change the victim's data, and are meant to. So:
 
-- **The attacker gets its own pass** on endpoints that aren't reads, with the same inputs as the good-input pass (the same seed), and the other actors' pass leaves it out. The attacker's crash, access and secret checks happen there too, so its calls aren't made twice.
+- **The attacker gets its own pass** on every endpoint, with the same inputs as the good-input pass (the same seed) but for the victim's ids, and the other actors' pass leaves it out. The attacker's crash, access and secret checks happen there too, so its calls aren't made twice. On reads, there's no snapshot to compare.
 - **`seed`**, which the brief doesn't have, puts both tenants' data back as it was. zodzilla runs it before the suite, and before each attacker pass, so the victim's data is there to attack even after the victim's own calls have deleted some of it. The "Done when" setup already lists a seed as one of the three things a user writes.
 - **The snapshot is taken right before the attacker's pass,** and again after it. If they differ, zodzilla replays the pass with the same seed, call by call. Before each call it runs `seed` and takes a snapshot, and after it, takes another. The first call that changes the snapshot is the culprit. That replay is an ordinary property for fast-check, so it gets simplified like any failure, with `seed` run before each try, and gets its own replay token. The report shows the paths that changed:
 

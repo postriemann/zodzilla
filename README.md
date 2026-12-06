@@ -637,7 +637,7 @@ It checks three things:
 
 - **Their ids.** `foreignIds` go into the attacker's id-like fields a quarter of the time: a field called `id`, or ending in `Id` or `_id`, or a string in an id format like a UUID or a CUID. `idLike` takes a function, like an override's, to pick them yourself. A quarter finds a bug that needs the right kind of id in one field in about 20 runs, even with a handful of ids to choose from.
 - **Their secrets.** Everything the attacker gets back, whether returned, thrown or in a response, must not contain any of `secrets`, like the victim's customer names, unless the attacker sent it itself. Reports never show a secret: every one is masked, everywhere.
-- **Their data.** On every endpoint that isn't `kind: 'read'`, the attacker gets a pass of its own, with the same inputs as the other actors, between two snapshots of the victim's data. If they differ, zodzilla replays the pass one call at a time, running `seed` before each, to find the first call that changes it, and simplifies that.
+- **Their data.** The attacker gets a pass of its own on every endpoint, with the same inputs as the other actors but for the victim's ids, which only it gets. On every endpoint that isn't `kind: 'read'`, that pass runs between two snapshots of the victim's data. If they differ, zodzilla replays the pass one call at a time, running `seed` before each, to find the first call that changes it, and simplifies that.
 
 ```
 notes.add returned the victim's secret "Ha••••••••••" to acme-admin
