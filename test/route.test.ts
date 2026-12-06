@@ -2,7 +2,7 @@ import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { bearerAuth } from 'hono/bearer-auth'
 import { jwt, sign } from 'hono/jwt'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as z from 'zod'
 import { CheckFailure, checkRoute, rawBody, zz } from '../src/index.js'
 
@@ -19,7 +19,7 @@ const units = (order: z.output<typeof CreateOrder>) => order.items.reduce((sum, 
 const post = { method: 'POST', path: '/orders', body: CreateOrder } as const
 
 /** The CheckFailure a checkRoute() run ends with */
-async function failure(run: Promise<void>): Promise<CheckFailure> {
+async function failure(run: Promise<unknown>): Promise<CheckFailure> {
   const error = await run.then(
     () => undefined,
     (e: unknown) => e,
@@ -53,6 +53,24 @@ describe('checkRoute passes', () => {
     const error = await failure(checkRoute(app.fetch, post))
     expect(error.message).toMatch(/^POST \/orders returned 409 for a valid body\n/)
     await checkRoute(app.fetch, { ...post, allowStatus: [409] })
+  })
+
+  test('one that refuses every valid body with an allowed status, with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => c.json({ error: 'closed' }, 503))
+    const stats = await checkRoute(app.fetch, { ...post, allowStatus: [503] })
+    expect(stats.valid).toEqual({ runs: stats.valid.runs, succeeded: 0, refused: { 503: stats.valid.runs } })
+    // zValidator turns invalid JSON and invalid bodies alike away with a 400
+    expect(stats.invalid).toEqual({ runs: stats.invalid.runs, rejected: { 400: stats.invalid.runs } })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(
+      /None of the (\d+) valid bodies sent to POST \/orders succeeded: all \1 got 503, which allowStatus lets through\./,
+    )
+    const error = await failure(checkRoute(app.fetch, { ...post, allowStatus: [503], minSuccesses: 10 }))
+    expect(error.message).toMatch(
+      /^None of the \d+ valid bodies sent to POST \/orders succeeded, fewer than minSuccesses \(10\)\n/,
+    )
   })
 
   test('endpoints that reject with other statuses, with rejectStatus', async () => {

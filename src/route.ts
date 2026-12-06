@@ -3,7 +3,19 @@ import { safeParse } from 'zod/v4/core'
 import { type Schema, accepts, budgetedFilter, issueList, warnOnce, ZodzillaError } from './internal.js'
 import { acceptsAnything, invalid } from './invalid.js'
 import type { Options } from './options.js'
-import { type Note, type Presentation, type Settings, frames, parseReplay, runPass, Verdict } from './runner.js'
+import {
+  type CheckStats,
+  type Note,
+  type Presentation,
+  type Settings,
+  frames,
+  newStats,
+  parseReplay,
+  requireSuccesses,
+  runPass,
+  tally,
+  Verdict,
+} from './runner.js'
 import { valid } from './valid.js'
 
 // Written as a method so handlers typed with a Request subclass (like Next.js's NextRequest) still fit
@@ -20,6 +32,11 @@ export interface RouteOptions<S extends Schema> extends Options {
   response?: Schema
   /** Statuses a valid body may get besides 2xx and 3xx, like [404, 409]. Anything else is a failure */
   allowStatus?: number[]
+  /**
+   * How many valid bodies must succeed (a 2xx or 3xx), rather than get a status from allowStatus. Without it,
+   * zodzilla warns when none do, since then the check only tested the endpoint turning bodies away
+   */
+  minSuccesses?: number
   /** Statuses an invalid body must get. Default [400, 422] */
   rejectStatus?: number[]
   /**
@@ -70,9 +87,12 @@ type Reply = { status: number; text: string; logged: unknown } | { error: unknow
 /**
  * Fuzzes an HTTP endpoint through a fetch-style handler (Request in, Response out). Valid bodies must
  * not get a 4xx or 5xx (beyond `allowStatus`); invalid bodies, including broken JSON, must get a 400 or
- * 422 (or `rejectStatus`).
+ * 422 (or `rejectStatus`). Resolves to counts of what happened to the requests.
  */
-export async function checkRoute<S extends Schema>(handler: FetchHandler, options: RouteOptions<S>): Promise<void> {
+export async function checkRoute<S extends Schema>(
+  handler: FetchHandler,
+  options: RouteOptions<S>,
+): Promise<CheckStats> {
   const { method, path, body: schema } = options
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     throw new ZodzillaError(`checkRoute sends a JSON body, so it needs POST, PUT, PATCH or DELETE, not ${method}`)
@@ -96,6 +116,7 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
   const allowStatus = options.allowStatus ?? []
   const rejectStatus = options.rejectStatus ?? [400, 422]
   const budget = options.maxRejections ?? 1000
+  const stats = newStats()
 
   // Credentials go with every request, unless the auth pass hands in broken ones
   const send = async (text: string, credentials?: Record<string, string>): Promise<Reply> => {
@@ -136,6 +157,7 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
     goodBodies,
     examples.filter((e) => e.valid).map((e) => e.text),
     async (text) => {
+      stats.valid.runs++
       const reply = await send(text)
       if ('error' in reply) throw new Verdict(`${subject} threw on a valid body`, { thrown: reply.error })
       const logged = { thrown: reply.logged, thrownBy: 'Logged while handling it' }
@@ -155,16 +177,24 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
           })
         }
       }
+      if (reply.status >= 400) tally(stats.valid.refused, String(reply.status))
+      else stats.valid.succeeded++
     },
     (text) => presentBody({ text, value: JSON.parse(text) }),
     settings,
   )
+  requireSuccesses(stats.valid, options.minSuccesses, settings, {
+    inputs: 'valid bodies sent to',
+    verb: 'got',
+    option: 'allowStatus',
+  })
 
   await runPass(
     'invalid',
     badBodies(schema, options, goodBodies, budget),
     examples.filter((e) => !e.valid),
     async (bad) => {
+      stats.invalid.runs++
       const reply = await send(bad.text)
       const why: Note = [
         'why bad',
@@ -172,7 +202,7 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
       ]
       if ('error' in reply)
         throw new Verdict(`${subject} threw on an invalid body`, { thrown: reply.error, notes: [why] })
-      if (rejectStatus.includes(reply.status)) return
+      if (rejectStatus.includes(reply.status)) return tally(stats.invalid.rejected, String(reply.status))
       const expected = rejectStatus.join(' or ')
       const headline =
         reply.status >= 500
@@ -190,22 +220,24 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
     settings,
   )
 
-  if (!options.auth) return
+  if (!options.auth) return stats
   const auth = options.auth
+  const turnedAway = (stats.auth = { runs: 0, rejected: {} })
   await runPass(
     'auth',
     fc.tuple(goodBodies, breaks),
     [],
     async ([text, broken]) => {
+      turnedAway.runs++
       const { credentials, phrase } = breakCredentials(await headersFrom(auth.headers), broken)
       const reply = await send(text, credentials)
       const what = `a request with ${phrase}`
       const notes: Note[] = [['credentials', phrase === 'no credentials' ? 'none' : phrase.replace(/^its /, '')]]
       if ('error' in reply) throw new Verdict(`${subject} threw on ${what}`, { thrown: reply.error, notes })
-      const turnedAway = auth.rejectStatus
+      const rejected = auth.rejectStatus
         ? auth.rejectStatus.includes(reply.status)
         : reply.status >= 400 && reply.status < 500
-      if (turnedAway) return
+      if (rejected) return tally(turnedAway.rejected, String(reply.status))
       const headline =
         reply.status < 400
           ? `${subject} let in ${what}`
@@ -223,6 +255,7 @@ export async function checkRoute<S extends Schema>(handler: FetchHandler, option
     ([text]) => ({ ...presentBody({ text, value: JSON.parse(text) }), pin: undefined }),
     settings,
   )
+  return stats
 }
 
 // Ways to break credentials, first the one shrinking settles on: sending none at all

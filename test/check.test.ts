@@ -25,7 +25,7 @@ class HttpError extends Error {
 }
 
 /** The CheckFailure a check() run ends with */
-async function failure(run: Promise<void>): Promise<CheckFailure> {
+async function failure(run: Promise<unknown>): Promise<CheckFailure> {
   const error = await run.then(
     () => undefined,
     (e: unknown) => e,
@@ -252,6 +252,53 @@ describe('allowErrors', () => {
     }
     const error = await failure(check(lookup, { input: Order, allowErrors: [NotFound] }))
     expect(error.pass).toBe('invalid')
+  })
+})
+
+describe('checks where valid inputs are refused', () => {
+  // Doesn't set its name, so it's "Error" unless reports use the class name
+  class AppError extends Error {}
+  const Range = z.object({ from: z.int(), to: z.int() })
+  const refuseAll = (raw: unknown) => {
+    Range.parse(raw)
+    throw new AppError('range not allowed')
+  }
+
+  test('pass with a warning that says which allowed error took every valid input', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    const stats = await check(refuseAll, { input: Range, allowErrors: [AppError] })
+    expect(stats.valid).toEqual({ runs: stats.valid.runs, succeeded: 0, refused: { AppError: stats.valid.runs } })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(
+      /None of the (\d+) valid inputs to refuseAll succeeded: all \1 threw AppError, which allowErrors lets through\./,
+    )
+  })
+
+  test('fail when fewer than minSuccesses succeed', async () => {
+    const error = await failure(check(refuseAll, { input: Range, allowErrors: [AppError], minSuccesses: 1 }))
+    expect(error.pass).toBe('valid')
+    expect(error.message).toMatch(
+      /^None of the \d+ valid inputs to refuseAll succeeded, fewer than minSuccesses \(1\)\n/,
+    )
+    expect(error.message).toMatch(/\n {2}refused +all \d+ threw AppError, which allowErrors lets through/)
+  })
+
+  test('count what happened to every input, in each pass', async () => {
+    const span = (raw: unknown) => {
+      const range = Range.parse(raw)
+      if (range.from > range.to) throw new AppError('backwards')
+      return range.to - range.from
+    }
+    const stats = await check(span, { input: Range, allowErrors: [AppError] })
+    expect(stats.valid.succeeded).toBeGreaterThan(0)
+    expect(stats.valid.succeeded + stats.valid.refused.AppError!).toBe(stats.valid.runs)
+    expect(stats.invalid).toEqual({ runs: stats.invalid.runs, rejected: { ZodError: stats.invalid.runs } })
+  })
+
+  test('reports name an error by its class when it has no name of its own', async () => {
+    const error = await failure(check(refuseAll, { input: Range }))
+    expect(error.message).toMatch(/Thrown by refuseAll: AppError: range not allowed$/)
   })
 })
 

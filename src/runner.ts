@@ -9,11 +9,11 @@ export class CheckFailure extends Error {
 
   constructor(
     message: string,
-    /** Which pass failed: valid or invalid input */
+    /** Which pass failed: valid or invalid input, or (for checkRoute) auth */
     readonly pass: Pass,
     /** The simplest input zodzilla found that still fails */
     readonly input: unknown,
-    /** Pass as the `replay` option to rerun just this case */
+    /** Pass as the `replay` option to rerun just this case. Empty when no one input failed, as under minSuccesses */
     readonly replay: string,
     /** What the code threw (or logged), if anything. Not `cause`, which test runners print again in full */
     readonly thrown?: unknown,
@@ -39,6 +39,76 @@ export class Verdict extends Error {
     this.thrownBy = thrownBy
     this.notes = notes
   }
+}
+
+/** What happened to the inputs a check sent, counted by outcome */
+export interface CheckStats {
+  valid: {
+    /** Valid inputs sent, including examples */
+    runs: number
+    /** How many were handled: fn didn't throw, or the endpoint answered with a 2xx or 3xx */
+    succeeded: number
+    /** The rest, which allowErrors or allowStatus let through, by error (like "NotFound") or status (like "404") */
+    refused: Record<string, number>
+  }
+  invalid: Rejections
+  /** checkRoute with `auth` only: requests with missing or broken credentials */
+  auth?: Rejections
+}
+
+export interface Rejections {
+  runs: number
+  /** By how they were turned away: the error (like "ZodError") or the status (like "400") */
+  rejected: Record<string, number>
+}
+
+export const newStats = (): CheckStats => ({
+  valid: { runs: 0, succeeded: 0, refused: {} },
+  invalid: { runs: 0, rejected: {} },
+})
+
+export const tally = (counts: Record<string, number>, key: string) => void (counts[key] = (counts[key] ?? 0) + 1)
+
+/** An error's class for reports and counts: its name, or the class it was made from when it doesn't set one */
+export function errorName(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error
+  const name = error.name === 'Error' ? error.constructor.name || error.name : error.name
+  // A string code, like a Postgres SQLSTATE or tRPC's NOT_FOUND, says what kind of error it is
+  const { code } = error as { code?: unknown }
+  return typeof code === 'string' && !error.message.includes(code) ? `${name} [${code}]` : name
+}
+
+/**
+ * After a valid pass that passed: warns when no valid input succeeded, since then the check only tested the
+ * errors or statuses it was told to allow, and fails when fewer than `minSuccesses` did
+ */
+export function requireSuccesses(
+  { runs, succeeded, refused }: CheckStats['valid'],
+  minSuccesses: number | undefined,
+  { subject, replay, callSite }: Settings,
+  how: { inputs: string; verb: string; option: string },
+) {
+  // A replay sends one input, which may well be refused
+  if (replay || !runs || succeeded >= (minSuccesses ?? 1)) return
+  const counts = Object.entries(refused).sort(([, a], [, b]) => b - a)
+  const listed =
+    counts.length === 1 && succeeded === 0
+      ? `all ${runs} ${how.verb} ${counts[0]![0]}`
+      : counts.map(([key, n]) => `${n} ${how.verb} ${key}`).join(', ')
+  const refusals = `${listed}, which ${how.option} lets through`
+  const which = `of the ${runs} ${how.inputs} ${subject}`
+  if (minSuccesses === undefined) {
+    console.warn(
+      `zodzilla: None ${which} succeeded: ${refusals}. So the check passed without testing what ${subject} does ` +
+        'with input it accepts. Overrides can make inputs that get further (see "Custom values" in the README), ' +
+        'and minSuccesses makes this a failure.',
+    )
+    return
+  }
+  const headline = `${succeeded ? `Only ${succeeded}` : 'None'} ${which} succeeded, fewer than minSuccesses (${minSuccesses})`
+  const failure = new CheckFailure([headline, '', row(['refused', refusals])].join('\n'), 'valid', undefined, '')
+  failure.stack = [`${failure.name}: ${failure.message}`, ...callSite].join('\n')
+  throw failure
 }
 
 export interface Settings {
@@ -118,9 +188,7 @@ function describeThrown(thrown: unknown): string {
   const chain = causes(thrown)
   const links = chain.slice(0, MAX_CAUSES).map((error, i) => {
     if (!(error instanceof Error)) return typeof error === 'string' ? error : fc.stringify(error)
-    // A string code, like a Postgres SQLSTATE or tRPC's INTERNAL_SERVER_ERROR, says what kind of error it is
-    const { code } = error as { code?: unknown }
-    const name = typeof code === 'string' && !error.message.includes(code) ? `${error.name} [${code}]` : error.name
+    const name = errorName(error)
     // A wrapper that copies its cause's message only needs naming
     const next = chain[i + 1]
     return !error.message || (next instanceof Error && next.message === error.message)

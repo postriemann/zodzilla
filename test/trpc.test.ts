@@ -33,7 +33,7 @@ const caller = t.createCallerFactory(appRouter)({})
 const procedureErrors = (e: unknown) => e instanceof TRPCError && e.code !== 'INTERNAL_SERVER_ERROR'
 
 /** The CheckFailure a check run ends with */
-async function failure(run: Promise<void>): Promise<CheckFailure> {
+async function failure(run: Promise<unknown>): Promise<CheckFailure> {
   const error = await run.then(
     () => undefined,
     (e: unknown) => e,

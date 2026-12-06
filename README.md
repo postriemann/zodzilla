@@ -236,6 +236,33 @@ Any 4xx counts as turned away, since auth middleware differs: Hono's `bearerAuth
 
 For tRPC, check over HTTP through the fetch adapter, with `createContext` reading the credentials from the request. A caller has no credentials to break.
 
+## When good requests get turned away
+
+`allowStatus` and `allowErrors` let a good request fail in ways that are part of how your code works, like a 404 for an order that doesn't exist. But if every good request fails that way, the check passes without testing anything past that point. zodzilla warns when none got through:
+
+```
+zodzilla: None of the 100 valid bodies sent to POST /orders/find succeeded: all 100 got 404, which allowStatus lets through. ...
+```
+
+Set `minSuccesses` to make that a failure instead, like `minSuccesses: 10`, or to `0` to turn the warning off. To get further, give the field that decides it an override that makes values your code knows about. See [Custom values](#custom-values).
+
+A check resolves to counts of what happened, if you want to look yourself:
+
+```ts
+const stats = await zz.checkRoute(app.fetch, {
+  method: 'POST',
+  path: '/orders/find',
+  body: FindOrder,
+  allowStatus: [404],
+})
+// {
+//   valid: { runs: 100, succeeded: 37, refused: { '404': 63 } },
+//   invalid: { runs: 100, rejected: { '400': 100 } },
+// }
+```
+
+For `zz.check` the counts are by error class instead of status, like `{ NotFoundError: 63 }`, with the error's `code` in square brackets when it has one, like `TRPCError [NOT_FOUND]`.
+
 ## Options
 
 Only `method`, `path` and `body` are needed.
@@ -247,6 +274,7 @@ Only `method`, `path` and `body` are needed.
 | `body`         | The Zod schema for the JSON body                                                                                      |
 | `response`     | A schema the JSON response must match, when a good request succeeds                                                   |
 | `allowStatus`  | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure                    |
+| `minSuccesses` | How many good requests must get a 2xx or 3xx. Without it, zodzilla warns when none do                                 |
 | `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                                             |
 | `headers`      | Headers to send with every request. A function is called for each request, for headers that change                    |
 | `auth`         | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth) |
@@ -285,6 +313,7 @@ Good input must not make it throw. Bad input must make it throw a `ZodError`, or
 | `name`                                  | What reports call the function, when you pass a wrapper around the one you're testing                                                                                      |
 | `output`                                | A schema for what it returns                                                                                                                                               |
 | `allowErrors`                           | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |
+| `minSuccesses`                          | How many good inputs must not throw. Without it, zodzilla warns when every one throws an error from `allowErrors`                                                          |
 | `given: 'parsed'`                       | For functions that take already-parsed data, typed with `z.infer`. They get what `schema.parse` returns, and no bad input                                                  |
 | `rejects`                               | How it turns bad input away, if not with a `ZodError`: `'throws'` (any error that isn't a crash like a `TypeError`), a function that decides, or `false` to skip bad input |
 | `examples`, `replay`, `numRuns`, `seed` | As for `checkRoute`                                                                                                                                                        |
@@ -369,7 +398,7 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                            |
 | `fc`                              | fast-check                                                                                |
 
-A failed check throws a `CheckFailure`, with `pass` (`'valid'` or `'invalid'`), `input`, `replay` and `thrown` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
+A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay` and `thrown` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 
 Every check and generator also takes `overrides`, `extraKeys` (add unknown fields to some objects, default `true`), `maxRejections` (how many made-up values a strict rule can turn down in a row before zodzilla gives up, default 1000) and `maxDepth` (how deep `z.lazy` schemas nest, default 5).
 

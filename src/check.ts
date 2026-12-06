@@ -4,7 +4,19 @@ import { $ZodError, safeParse } from 'zod/v4/core'
 import { type Schema, accepts, issueList, warnOnce } from './internal.js'
 import { type InvalidInput, acceptsAnything, describeInvalid, invalid } from './invalid.js'
 import type { Options } from './options.js'
-import { type Note, type Settings, frames, parseReplay, runPass, Verdict } from './runner.js'
+import {
+  type CheckStats,
+  type Note,
+  type Settings,
+  errorName,
+  frames,
+  newStats,
+  parseReplay,
+  requireSuccesses,
+  runPass,
+  tally,
+  Verdict,
+} from './runner.js'
 import { parsed, valid } from './valid.js'
 
 export type Outcome = { threw: true; error: unknown } | { threw: false; value: unknown }
@@ -23,6 +35,11 @@ interface SharedOptions<S extends Schema> extends Options {
    * funds): a list of error classes, or a predicate. Anything else thrown on valid input is a failure
    */
   allowErrors?: ErrorClass[] | ((error: unknown) => boolean)
+  /**
+   * How many valid inputs must succeed, rather than end in an allowed error. Without it, zodzilla warns when
+   * none do, since then the check only tested fn turning input away
+   */
+  minSuccesses?: number
   /** Inputs to always try first, like the `always test it` line from an earlier failure. Each goes to the pass it fits */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
@@ -53,16 +70,20 @@ export interface CheckParsedOptions<S extends Schema> extends SharedOptions<S> {
 /**
  * Fuzzes fn with inputs generated from a Zod schema. Valid inputs must not make it throw (beyond
  * `allowErrors`) and must produce `output`, if given; invalid inputs must be rejected as `rejects` says.
+ * Resolves to counts of what happened to the inputs.
  */
 export function check<S extends Schema>(
   fn: (input: core.output<S>) => unknown,
   options: CheckParsedOptions<S>,
-): Promise<void>
-export function check<S extends Schema>(fn: (input: core.input<S>) => unknown, options: CheckOptions<S>): Promise<void>
+): Promise<CheckStats>
+export function check<S extends Schema>(
+  fn: (input: core.input<S>) => unknown,
+  options: CheckOptions<S>,
+): Promise<CheckStats>
 export async function check(
   fn: (input: never) => unknown,
   options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
-): Promise<void> {
+): Promise<CheckStats> {
   const settings: Settings = {
     subject: options.name ?? nameOf(fn),
     callSite: frames(new Error()),
@@ -84,6 +105,7 @@ export async function check(
   }
   const raw = options.given !== 'parsed'
   const examples = options.examples ?? []
+  const stats = newStats()
   const shown = (value: unknown) => ({
     input: value,
     rows: [['input', fc.stringify(value)]] as Note[],
@@ -95,9 +117,10 @@ export async function check(
     raw ? valid(schema, options) : parsed(schema, options),
     raw ? examples.filter((e) => accepts(schema, e)) : examples,
     async (value) => {
+      stats.valid.runs++
       const outcome = await run(fn, value)
       if (outcome.threw) {
-        if (allowed(options.allowErrors, outcome.error)) return
+        if (allowed(options.allowErrors, outcome.error)) return tally(stats.valid.refused, errorName(outcome.error))
         throw new Verdict(`${subject} threw on valid input`, { thrown: outcome.error })
       }
       if (options.output) {
@@ -111,21 +134,30 @@ export async function check(
           })
         }
       }
+      stats.valid.succeeded++
     },
     shown,
     settings,
   )
+  requireSuccesses(stats.valid, options.minSuccesses, settings, {
+    inputs: 'valid inputs to',
+    verb: 'threw',
+    option: 'allowErrors',
+  })
 
   const rejects = options.given === 'parsed' || anything ? false : (options.rejects ?? 'zod-error')
-  if (rejects === false) return
+  if (rejects === false) return stats
   const rejected = typeof rejects === 'function' ? rejects : REJECTIONS[rejects]
   await runPass(
     'invalid',
     invalid(schema, options),
     examples.filter((e) => !accepts(schema, e)).map((e) => describeInvalid(schema, e, [])),
     async (bad) => {
+      stats.invalid.runs++
       const outcome = await run(fn, bad.value)
-      if (rejected(outcome, bad)) return
+      if (rejected(outcome, bad)) {
+        return tally(stats.invalid.rejected, outcome.threw ? errorName(outcome.error) : 'returned a value')
+      }
       const notes: Note[] = [['why bad', issueList(bad.issues)]]
       if (!outcome.threw) notes.push(['returned', fc.stringify(outcome.value)])
       throw new Verdict(invalidHeadline(subject, outcome, rejects), {
@@ -136,6 +168,7 @@ export async function check(
     (bad) => shown(bad.value),
     settings,
   )
+  return stats
 }
 
 /** What reports call the function under test. Inline lambdas have no name, so they're "fn" */
