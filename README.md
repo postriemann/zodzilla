@@ -8,7 +8,7 @@ This is called fuzzing. You don't need to know anything about it to use zodzilla
 test('POST /orders', () => zz.checkRoute(app.fetch, { method: 'POST', path: '/orders', body: CreateOrder }))
 ```
 
-It works with Zod 4, any test runner, tRPC, any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers, and Node servers like Express and Fastify. There's also `zz.check` for plain functions.
+It works with Zod 4, any test runner, tRPC, any framework whose handlers take a `Request` and return a `Response`, like Hono, Elysia and Next.js route handlers, and Node servers like Express and Fastify. There's also `zz.check` for plain functions, and `zz.suite` to check every endpoint of an app at once, as different users and tenants.
 
 ## What it finds
 

@@ -160,7 +160,7 @@ Without `seed`, the replay can't put things back, so it compares each call's sna
 
 While a suite runs, `fetch`, `http.request`, `http.get`, `https.request` and `https.get` throw for any host that isn't loopback (`localhost`, `127.0.0.0/8`, `::1`), unless `allowHosts` lists it. Each attempt is a finding, "notes.add tried to reach api.vendor.com", and the request never goes out. It's on by default for `zz.suite`, and `offline: true` turns it on for `zz.check` and `zz.checkRoute`.
 
-It works by replacing those functions on `globalThis` and on the `node:http` and `node:https` modules, then syncing ES module imports of them with `syncBuiltinESMExports`, for the length of the check. It can't see:
+It works by replacing those functions on `globalThis` and on the `node:http` and `node:https` modules, then syncing ES module imports of them with `syncBuiltinESMExports`, for the length of the check. A blocked request gets an `OfflineError`, and the hosts tried during a call fail that call, simplified like any failure. The suite's own `seed`, `snapshot`, `secrets` and `foreignIds` run outside it, since they're setup, not the code under test. It can't see:
 
 - raw sockets (`net`, `tls`, `dgram`), which is how database drivers connect
 - child processes and worker threads
@@ -200,7 +200,7 @@ interface SuiteReport {
   endpoints: {
     name: string
     kind: 'read' | 'write'
-    runs: Record<'valid' | 'invalid' | 'attacker', { ran: number; planned: number }>
+    runs: { valid: Count; invalid: Count; attacker?: Count } // attacker only with isolation, on writes
     outcomes: Record<
       string,
       {
@@ -213,6 +213,7 @@ interface SuiteReport {
       }
     >
     partial?: string
+    skipped?: string
     neverSucceeded: boolean
   }[]
 }
