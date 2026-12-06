@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as z from 'zod'
 import { CheckFailure, fc, zz } from '../src/index.js'
@@ -404,5 +406,78 @@ describe('shrinking and replay', () => {
     await expect(zz.checkFlow(shareDocument(app), { actors, examples: [wrong] })).rejects.toThrow(
       /examples\[0\]: step 1 is noise\.ping in the plan, but projects\.create in the flow/,
     )
+  })
+})
+
+/** The line in this file that `text` is on, counting from 1 */
+/** The first frame of a failure's stack, after its message */
+const firstFrame = (error: CheckFailure) =>
+  error.stack!.slice(`${error.name}: ${error.message}\n`.length).split('\n')[0]
+
+const lineOf = (text: string) =>
+  readFileSync(fileURLToPath(import.meta.url), 'utf8')
+    .split('\n')
+    .findIndex((line) => line.includes(text)) + 1
+
+describe('reports', () => {
+  test('a numbered trace of the steps, the failing one marked, with what each sent, made up, and got back', async () => {
+    const error = await failure(zz.checkFlow(shareDocument(documentsApp({ leaky: true })), { actors }))
+    const lines = error.message.split('\n')
+    expect(lines[0]).toBe(
+      'share a document step 5 (documents.get as otherTenant) succeeded, but was expected to be denied',
+    )
+    // Steps 3 and 4 aren't needed for the failure, so they're simplified away
+    expect(lines.slice(1, 9).join('\n')).toMatch(
+      new RegExp(
+        [
+          '',
+          '  1\\. projects\\.create   as owner        \\{"name":"Deal room","plan":"free"\\}   made up: plan',
+          ' {39}success  \\{"id":"[0-9a-f-]{36}","name":"Deal room"\\}',
+          '  2\\. documents\\.upload  as owner        \\{"projectId":"[0-9a-f-]{36}","title":""\\}   made up: title',
+          ' {39}success  \\{"id":"[0-9a-f-]{36}","items":\\[\\{"id":"[0-9a-f-]{36}"\\}\\]\\}',
+          '✗ 5\\. documents\\.get     as otherTenant  \\{"documentId":"[0-9a-f-]{36}"\\}',
+          ' {39}success  \\{"id":"[0-9a-f-]{36}","projectId":"[0-9a-f-]{36}","title":""\\}, expected denied',
+          '',
+        ].join('\n'),
+      ),
+    )
+    expect(lines[9]).toMatch(/^ {2}found +on run \d+, then simplified \d+ times?$/)
+  })
+
+  test('skipped steps are listed with why', async () => {
+    const app = documentsApp()
+    const Rename = z.object({ id: z.uuid(), name: z.string() })
+    const rename = zz.endpoint('projects.rename', Rename, (input) => input.name.split(' ')[1]!.trim())
+    const flow = zz.flow('upload elsewhere', ({ step }) => {
+      const project = step(app.createProject, {})
+      const doc = step(app.uploadDocument, { projectId: project.id }, { as: 'otherTenant' })
+      step(app.getDocument, { documentId: doc.id })
+      step(rename, { id: project.id, name: 'x' })
+    })
+    // Without simplifying, the skipped step stays in
+    const error = await failure(zz.checkFlow(flow, { actors, maxShrinks: 0 }))
+    expect(error.message).toMatch(
+      /\n {2}2\. documents\.upload +as otherTenant +\{.*\n +not-found  HttpError: HTTP 404\n {2}3\. documents\.get +as owner +skipped: step 2 \(documents\.upload\) didn't produce id\n✗ 4\. projects\.rename/,
+    )
+  })
+
+  test('a failure with nothing thrown points at the step in the flow', async () => {
+    const error = await failure(zz.checkFlow(shareDocument(documentsApp({ leaky: true })), { actors }))
+    const line = lineOf("{ as: 'otherTenant', expect: 'denied' })")
+    expect(firstFrame(error)).toContain(`flow.test.ts:${line}:`)
+  })
+
+  test('a thrown error is shown with its causes, and the stack points at where it was thrown', async () => {
+    const Load = z.object({ id: z.string() })
+    const load = zz.endpoint('reports.load', Load, () => {
+      throw Object.assign(new Error('Forbidden', { cause: new Error('no policy for reports') }), { status: 403 })
+    })
+    const flow = zz.flow('load', ({ step }) => {
+      step(load, {}, { expect: 'success' })
+    })
+    const error = await failure(zz.checkFlow(flow))
+    expect(error.message).toMatch(/^load step 1 \(reports\.load\) was denied, but was expected to succeed\n/)
+    expect(error.message).toMatch(/\n\nThrown by reports\.load: Error: Forbidden <- Error: no policy for reports$/)
+    expect(firstFrame(error)).toContain(`flow.test.ts:${lineOf("throw Object.assign(new Error('Forbidden'")}:`)
   })
 })

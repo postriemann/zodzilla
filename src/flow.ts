@@ -7,8 +7,8 @@ import { Offline } from './offline.js'
 import type { Options } from './options.js'
 import { clip, parseJson } from './requests.js'
 import {
-  type Note,
   type Settings,
+  errorName,
   Failures,
   frames,
   fromEnvironment,
@@ -25,7 +25,6 @@ import {
   callAs,
   classify as byDefault,
   describeClass,
-  gaveBack,
   isResponse,
   newCounts,
   outputOf,
@@ -150,6 +149,8 @@ export interface FlowStep {
   readonly gens: readonly Gen<unknown>[]
   readonly as: string | undefined
   readonly expect: Expectation
+  /** Where the flow defined it, for reports */
+  readonly at: string[]
 }
 
 /** What a reference stands for: a step, by its index in the flow, and a path in what it returns */
@@ -245,7 +246,7 @@ export function flow(name: string, define: (builder: FlowBuilder) => void): Flow
     const gens: Gen<unknown>[] = []
     const template =
       given === undefined ? { kind: 'none' as const } : templateOf(given, token, `${name}: ${label}`, gens)
-    steps.push({ endpoint, template, gens, as: options.as, expect })
+    steps.push({ endpoint, template, gens, as: options.as, expect, at: frames(new Error()) })
     return makeRef(new RefTarget(token, steps.length - 1, []))
   }
   const returned: unknown = define({ step } as FlowBuilder)
@@ -423,7 +424,12 @@ type Execution =
 async function play(
   plan: FlowPlan,
   execute: (step: PlannedStep, input: unknown) => Promise<Execution>,
-  after?: (record: StepRecord, records: readonly StepRecord[], called: Called | undefined) => void | Promise<void>,
+  after?: (
+    record: StepRecord,
+    records: readonly StepRecord[],
+    called: Called | undefined,
+    plan: FlowPlan,
+  ) => void | Promise<void>,
 ): Promise<StepRecord[]> {
   const records: StepRecord[] = []
   const byStep = new Map<number, StepRecord>()
@@ -446,7 +452,7 @@ async function play(
     }
     records.push(record)
     byStep.set(step, record)
-    await after?.(record, records, called)
+    await after?.(record, records, called, plan)
   }
   return records
 }
@@ -951,7 +957,7 @@ async function checkWith(
   }
 
   /** Counts what a step did, and throws if it failed */
-  const judge = (record: StepRecord, records: readonly StepRecord[], called: Called | undefined) => {
+  const judge = (record: StepRecord, records: readonly StepRecord[], called: Called | undefined, plan: FlowPlan) => {
     const counts = stats[record.step - 1]!
     if (record.skipped !== undefined || !called) {
       counts.skipped++
@@ -964,14 +970,18 @@ async function checkWith(
     tallyOutcome(counts.outcomes, classification)
     const verdict = failed(record, classification, called)
     if (!verdict) return
-    const full = new Verdict(verdict.message, {
-      thrown: verdict.thrown,
-      thrownBy: `Thrown by ${record.endpoint}`,
-      notes: [...transcript(records), ...verdict.notes],
-      kind: verdict.kind,
-      actor: record.as,
-      where: record.endpoint,
-    })
+    const missed = verdict.kind.endsWith(`expected ${record.expect}`)
+    const full = new Verdict(
+      [verdict.message, '', ...trace(flow, plan, records, record, missed, actors.length > 1)].join('\n'),
+      {
+        thrown: verdict.thrown,
+        thrownBy: `Thrown by ${record.endpoint}`,
+        kind: verdict.kind,
+        actor: record.as,
+        where: record.endpoint,
+        at: flow.steps[record.step - 1]!.at,
+      },
+    )
     // A failure already reported doesn't end the run, so the steps after it still get checked
     if (!found.counts('flow', full)) throw full
   }
@@ -983,18 +993,13 @@ async function checkWith(
       return new Verdict(`${headline} tried to reach ${host}`, { kind: `step ${record.step}: offline` })
     const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
     if (classification.kind === 'crash') {
-      return new Verdict(`${headline} crashed on valid input`, {
-        ...thrown,
-        notes: gaveBack(called),
-        kind: `step ${record.step}: crash`,
-      })
+      return new Verdict(`${headline} crashed on valid input`, { ...thrown, kind: `step ${record.step}: crash` })
     }
     const { expect } = record
     if (expect === 'any' || classification.kind === expect) return undefined
     const did = classification.kind === 'refused' ? `was refused (${classification.code})` : DID[classification.kind]
     return new Verdict(`${headline} ${did}, but was expected to ${WANTED[expect]}`, {
       ...thrown,
-      notes: gaveBack(called),
       kind: `step ${record.step}: ${classification.kind}, expected ${expect}`,
     })
   }
@@ -1017,14 +1022,82 @@ async function checkWith(
   }
 }
 
-/** What the steps up to now did, for a report */
-const transcript = (records: readonly StepRecord[]): Note[] =>
-  records.map((record) => [
-    `${record.step}. ${record.endpoint}`,
-    record.skipped !== undefined
-      ? `skipped: ${record.skipped}`
-      : `${clip(fc.stringify(record.input))}  ${describeClass(record.classification!)}`,
-  ])
+/**
+ * The plan's steps as a numbered trace: each one's actor, what it sent and which fields of that were made up,
+ * then how it classified and what it gave back. The failing step is marked, and skipped steps say why
+ */
+function trace(
+  flow: Flow,
+  plan: FlowPlan,
+  records: readonly StepRecord[],
+  failing: StepRecord,
+  missed: boolean,
+  withActors: boolean,
+): string[] {
+  const labels = plan.steps.map((step) => `${step.step}. ${step.endpoint}`)
+  const actors = plan.steps.map((step) => (withActors ? `as ${step.as}` : ''))
+  const widest = (texts: string[]) => Math.max(...texts.map((text) => text.length))
+  const [labelWidth, actorWidth] = [widest(labels), widest(actors)]
+  const indent = ' '.repeat(2 + labelWidth + 2 + (withActors ? actorWidth + 2 : 0))
+  const byStep = new Map(records.map((record) => [record.step, record]))
+  return plan.steps.flatMap((step, i) => {
+    const record = byStep.get(step.step)
+    const head =
+      `${record === failing ? '✗' : ' '} ${labels[i]!.padEnd(labelWidth)}  ` +
+      (withActors ? `${actors[i]!.padEnd(actorWidth)}  ` : '')
+    if (!record) return [`${head}not run`]
+    if (record.skipped !== undefined) return [`${head}skipped: ${record.skipped}`]
+    const made = madeUp(flow.steps[step.step - 1]!.template, record.input)
+    const listed = made.length > MAX_MADE_UP ? [...made.slice(0, MAX_MADE_UP), '…'] : made
+    return [
+      `${head}${short(fc.stringify(record.input))}${listed.length ? `   made up: ${listed.join(', ')}` : ''}`,
+      `${indent}${describeClass(record.classification!)}  ${gotBack(record)}` +
+        (record === failing && missed ? `, expected ${record.expect}` : ''),
+    ]
+  })
+}
+
+// Enough of each value to see what it was, while keeping a trace's lines readable
+const MAX_TRACE_TEXT = 160
+const MAX_MADE_UP = 6
+
+const short = (text: string) => (text.length > MAX_TRACE_TEXT ? `${text.slice(0, MAX_TRACE_TEXT)}…` : text)
+
+/** What a step gave back, for a trace: what it returned, a response's body or status, or what it threw */
+function gotBack({ outcome, output }: StepRecord): string {
+  if (!outcome) return ''
+  if (outcome.threw) {
+    const { error } = outcome
+    return short(error instanceof Error ? `${errorName(error, true)}: ${error.message}` : fc.stringify(error))
+  }
+  if (output === undefined && isResponse(outcome.value)) return `status ${outcome.value.status}`
+  return short(fc.stringify(output))
+}
+
+/** The fields of an input that the flow didn't give, so were made up, by path */
+function madeUp(template: Template, input: unknown, at = ''): string[] {
+  const join = (key: string) => (at ? `${at}.${key}` : key)
+  switch (template.kind) {
+    case 'none':
+      return isPlainObject(input) ? Object.keys(input).map(join) : [at || 'all of it']
+    case 'gen':
+      return [at || 'all of it']
+    case 'object': {
+      if (!isPlainObject(input)) return []
+      const fields = new Map(template.fields)
+      return Object.keys(input).flatMap((key) => {
+        const field = fields.get(key)
+        return field ? madeUp(field, input[key], join(key)) : [join(key)]
+      })
+    }
+    case 'array':
+      return template.items.flatMap((item, i) =>
+        madeUp(item, Array.isArray(input) ? input[i] : undefined, `${at}[${i}]`),
+      )
+    default:
+      return []
+  }
+}
 
 /** Warns about each step with an expectation that never got to run, since then nothing checked it */
 function warnUnchecked(flow: Flow, stats: readonly StepStats[], runs: number) {

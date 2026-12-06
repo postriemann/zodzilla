@@ -49,6 +49,8 @@ export class Verdict extends Error {
   readonly actor: string | undefined
   /** Which endpoint failed, in a suite's sequences */
   readonly where: string | undefined
+  /** Where to point the report when nothing was thrown, like the line that defined a flow's step */
+  readonly at: string[] | undefined
 
   constructor(
     headline: string,
@@ -59,7 +61,16 @@ export class Verdict extends Error {
       kind,
       actor,
       where,
-    }: { thrown?: unknown; thrownBy?: string; notes?: Note[]; kind?: string; actor?: string; where?: string },
+      at,
+    }: {
+      thrown?: unknown
+      thrownBy?: string
+      notes?: Note[]
+      kind?: string
+      actor?: string
+      where?: string
+      at?: string[]
+    },
   ) {
     super(headline)
     this.thrown = thrown
@@ -68,6 +79,7 @@ export class Verdict extends Error {
     this.kind = kind ?? headline
     this.actor = actor
     this.where = where
+    this.at = at
   }
 }
 
@@ -368,7 +380,7 @@ export async function runPass<T>(
       actor: verdict.actor,
       where: verdict.where,
       failure,
-      location: location.length ? location : settings.callSite,
+      location: location.length ? location : verdict.at?.length ? verdict.at : settings.callSite,
       runs: 1,
     })
     if (!collecting || found.full) return { runs: details.numRuns, interrupted: details.interrupted }
