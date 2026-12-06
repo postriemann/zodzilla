@@ -1,6 +1,6 @@
 ![zodzilla: API fuzz testing with Zod](.github/banner.jpg)
 
-Finds the requests that break your API. Give it an endpoint and the Zod schema for its body, and it sends a few hundred made-up requests: good ones your endpoint should handle, and bad ones it should turn away. When one breaks it, you get the simplest request that does, and the line of your code that crashed.
+Finds the requests that break your API. Give it an endpoint and the Zod schemas for its body, query or path, and it sends a few hundred made-up requests: good ones your endpoint should handle, and bad ones it should turn away. When one breaks it, you get the simplest request that does, and the line of your code that crashed.
 
 This is called fuzzing. You don't need to know anything about it to use zodzilla.
 
@@ -133,6 +133,44 @@ ZODZILLA_REPLAY='POST /orders=valid:1:1:0*4:3:1' pnpm vitest
 
 Separate several with `;`. A check named there reruns just that request, whatever its own `replay` option says, and every other check runs as usual.
 
+## GET requests, query strings and paths
+
+Give `query` a schema for the query string, and `params` one for the parameters in the path:
+
+```ts
+const Org = z.object({ org: z.uuid() })
+const ListOrders = z.object({
+  cursor: z.iso.datetime().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  status: z.array(z.enum(['open', 'paid'])).optional(),
+})
+
+app.get('/orgs/:org/orders', zValidator('param', Org), zValidator('query', ListOrders), (c) => ...)
+
+test('GET /orgs/:org/orders', () =>
+  zz.checkRoute(app.fetch, { method: 'GET', path: '/orgs/:org/orders', params: Org, query: ListOrders }))
+```
+
+Each field of the query goes as `name=value`, a list as the name repeated (`status=open&status=paid`), and fields that are `undefined` are left out. That's how most frameworks read a query back: a name given once is a string, and one given more than once is a list. Each `:name` in the path is filled in from `params`.
+
+A query string and a path carry only text, so a good value has to stay good once it's text. A `z.number()` never does, so zodzilla stops and says so: use `z.coerce.number()`, `z.stringbool()` and `z.coerce.date()` for numbers, true or false, and dates. A list of one is sent as a plain string, so a field that takes a list gets at least two, or none.
+
+Bad requests break one rule in one place: the path, the query or the body. On top of values the schema turns down, a query gets a field given twice, which code expecting one value often crashes on, and both get broken percent-encoding, like a lone `%`. Broken encoding only has to be handled, since a lenient decoder may make sense of it, so any status below 500 will do. A bad path parameter may get a 404 as well as `rejectStatus`, since it may not match a route at all.
+
+Reports show the whole request, and the `always test it` line has each part:
+
+```
+CheckFailure: GET /orgs/:org/orders returned 500 for a valid request
+
+  request          GET /orgs/00000000-0000-1000-8000-000000000000/orders?status=open&status=open
+  status           500
+  response         Internal Server Error
+  ...
+  always test it   examples: [{ params: {"org":"00000000-0000-1000-8000-000000000000"}, query: {"status":["open","open"]} }]
+```
+
+For a query that isn't one field per name, pass `encodeQuery`, which writes the text after the `?` for a value, and `decodeQuery`, which reads it back as the endpoint does. `zz.jsonQuery(name)` gives both for a query that's JSON in one field, like tRPC's `?input=`. Header functions get the path with its query string, and a body of `''` for a request without one.
+
 ## Finding more than one bug
 
 A check stops at its first failure, so a second bug stays hidden until the first is fixed. Set `maxFailures` to keep it going:
@@ -193,15 +231,15 @@ CheckFailure: POST /signup returned 500 for an invalid body, instead of rejectin
 
 `checkRoute` takes any function that gets a `Request` and returns a `Response`, or a promise of one.
 
-| Framework             | Pass                                                              |
-| --------------------- | ----------------------------------------------------------------- |
-| Hono                  | `app.fetch`                                                       |
-| Elysia                | `app.handle`                                                      |
-| Next.js (app router)  | The `POST`, `PUT`, `PATCH` or `DELETE` exported from a `route.ts` |
-| tRPC                  | A caller, or the fetch adapter. See [tRPC](#trpc)                 |
-| Express               | `(await zz.serve(app)).handler`. See below                        |
-| Fastify               | `(await zz.serve(app.server)).handler`, after `app.ready()`       |
-| Any other Node server | Its request listener or `http.Server`, through `zz.serve`         |
+| Framework             | Pass                                                                     |
+| --------------------- | ------------------------------------------------------------------------ |
+| Hono                  | `app.fetch`                                                              |
+| Elysia                | `app.handle`                                                             |
+| Next.js (app router)  | The `GET`, `POST`, `PUT`, `PATCH` or `DELETE` exported from a `route.ts` |
+| tRPC                  | A caller, or the fetch adapter. See [tRPC](#trpc)                        |
+| Express               | `(await zz.serve(app)).handler`. See below                               |
+| Fastify               | `(await zz.serve(app.server)).handler`, after `app.ready()`              |
+| Any other Node server | Its request listener or `http.Server`, through `zz.serve`                |
 
 Next.js handlers that use `cookies()` or `headers()` from `next/headers` need Next's request context, so they won't run here.
 
@@ -270,7 +308,7 @@ Bad input must get the `BAD_REQUEST` that tRPC sends when the `ZodError` turns i
 
 `zz.trpc` takes all of `zz.check`'s options. Setting `allowErrors` replaces its default. Reports name the procedure by its path, like `orders.create`.
 
-To check a mutation over HTTP instead, go through tRPC's fetch adapter. Queries are GET requests, so they can't be checked this way yet.
+To check over HTTP instead, go through tRPC's fetch adapter:
 
 ```ts
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch'
@@ -287,6 +325,10 @@ const handler = (req: Request) =>
 
 test('POST /trpc/orders.create', () =>
   zz.checkRoute(handler, { method: 'POST', path: '/trpc/orders.create', body: CreateOrder }))
+
+// Queries are GET requests, with the input as JSON in ?input=
+test('GET /trpc/orders.find', () =>
+  zz.checkRoute(handler, { method: 'GET', path: '/trpc/orders.find', query: FindOrder, ...zz.jsonQuery('input') }))
 ```
 
 tRPC wraps a successful result as `{ "result": { "data": ... } }`, so a `response` schema needs the same wrapping.
@@ -377,32 +419,34 @@ For `zz.check` the counts are by error class instead of status, like `{ NotFound
 
 ## Options
 
-Only `method`, `path` and `body` are needed.
+Only `method`, `path`, and a schema for at least one of `body`, `query` and `params` are needed.
 
-| Option         | What it's for                                                                                                         |
-| -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `method`       | `POST`, `PUT`, `PATCH` or `DELETE`                                                                                    |
-| `path`         | Where the requests go, like `/orders`                                                                                 |
-| `body`         | The Zod schema for the JSON body                                                                                      |
-| `response`     | A schema the JSON response must match, when a good request succeeds                                                   |
-| `allowStatus`  | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure                    |
-| `minSuccesses` | How many good requests must get a 2xx or 3xx. Without it, zodzilla warns when none do                                 |
-| `rejectStatus` | The statuses a bad request must get. Default `[400, 422]`                                                             |
-| `headers`      | Headers to send with every request. A function is called for each request, with its `method`, `path` and `body`       |
-| `around`       | Wraps every request. See [Wrapping each call](#wrapping-each-call)                                                    |
-| `captureLogs`  | Hooks up a logger that writes to stdout itself. See [Logs from other loggers](#logs-from-other-loggers)               |
-| `auth`         | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth) |
-| `examples`     | Requests to send first, every time. See [Fixing a bug](#fixing-a-bug)                                                 |
-| `replay`       | Rerun just one earlier failure                                                                                        |
-| `numRuns`      | How many good and how many bad requests to send. Default 100 each                                                     |
-| `seed`         | Send the same requests on every run                                                                                   |
-| `maxShrinks`   | How many simpler requests to try once one fails, before reporting the simplest so far. Default 1,000                  |
-| `maxFailures`  | How many different failures to look for. Default 1. See [Finding more than one bug](#finding-more-than-one-bug)       |
+| Option                       | What it's for                                                                                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `method`                     | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`                                                                                                |
+| `path`                       | Where the requests go, like `/orders`, or `/orders/:id` with `params`                                                                            |
+| `body`                       | The Zod schema for the JSON body                                                                                                                 |
+| `query`                      | The Zod schema for the query string. See [GET requests, query strings and paths](#get-requests-query-strings-and-paths)                          |
+| `params`                     | The Zod schema for the path parameters, a `z.object()` with a field for each `:name` in `path`                                                   |
+| `encodeQuery`, `decodeQuery` | How to write a query string, and read it back, when it isn't one field per name, like `...zz.jsonQuery('input')`                                 |
+| `response`                   | A schema the JSON response must match, when a good request succeeds                                                                              |
+| `allowStatus`                | Statuses a good request may get besides 2xx and 3xx, like `[404, 409]`. Anything else is a failure                                               |
+| `minSuccesses`               | How many good requests must get a 2xx or 3xx. Without it, zodzilla warns when none do                                                            |
+| `rejectStatus`               | The statuses a bad request must get. Default `[400, 422]`                                                                                        |
+| `headers`                    | Headers to send with every request. A function is called for each request, with its `method`, `path` and `body`                                  |
+| `around`                     | Wraps every request. See [Wrapping each call](#wrapping-each-call)                                                                               |
+| `captureLogs`                | Hooks up a logger that writes to stdout itself. See [Logs from other loggers](#logs-from-other-loggers)                                          |
+| `auth`                       | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth)                            |
+| `examples`                   | Requests to send first, every time: bodies, or `{ params, query, body }` once a route has `params` or `query`. See [Fixing a bug](#fixing-a-bug) |
+| `replay`                     | Rerun just one earlier failure                                                                                                                   |
+| `numRuns`                    | How many good and how many bad requests to send. Default 100 each                                                                                |
+| `seed`                       | Send the same requests on every run                                                                                                              |
+| `maxShrinks`                 | How many simpler requests to try once one fails, before reporting the simplest so far. Default 1,000                                             |
+| `maxFailures`                | How many different failures to look for. Default 1. See [Finding more than one bug](#finding-more-than-one-bug)                                  |
 
 ## Good to know
 
 - **Bodies are JSON.** A schema using `z.date()`, `z.bigint()` or `z.map()` can't arrive as JSON, and zodzilla will say so. Use `z.coerce.date()` or `z.iso.datetime()` for dates.
-- **JSON bodies only, for now.** GET requests, query strings and path parameters aren't supported yet.
 - **Your server's error logs are held back.** While a check runs, anything logged with `console.error` or `console.warn` is caught rather than printed, so one bug doesn't fill your terminal. The log from the failing request goes in the report. For a logger that writes to stdout itself, see [Logs from other loggers](#logs-from-other-loggers).
 - **Requests are real.** An endpoint that writes to a database writes a row per request, so point checks at a test database.
 - **Some rules random data won't hit.** A `.refine()` that compares two fields, like a password and its confirmation, almost never holds for made-up values. zodzilla tells you which field, and you can show it how to make good ones. See [Custom values](#custom-values).
@@ -547,19 +591,20 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 
 ## Reference
 
-|                                   |                                                                                           |
-| --------------------------------- | ----------------------------------------------------------------------------------------- |
-| `zz.checkRoute(handler, options)` | Check an endpoint                                                                         |
-| `zz.check(fn, options)`           | Check a function                                                                          |
-| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                   |
-| `zz.valid(schema)`                | Generates values the schema accepts                                                       |
-| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                            |
-| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says |
-| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`     |
-| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                            |
-| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`            |
-| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                            |
-| `fc`                              | fast-check                                                                                |
+|                                   |                                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------- |
+| `zz.checkRoute(handler, options)` | Check an endpoint                                                                           |
+| `zz.check(fn, options)`           | Check a function                                                                            |
+| `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                     |
+| `zz.valid(schema)`                | Generates values the schema accepts                                                         |
+| `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                              |
+| `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says   |
+| `zz.override(schema, arbitrary)`  | An entry for `overrides`. `schema` can also be a function `(schema, path) => boolean`       |
+| `zz.rawBody(text)`                | A request body that isn't JSON, for `examples`                                              |
+| `zz.jsonQuery(name)`              | `encodeQuery` and `decodeQuery` for a query that's JSON in one field, like tRPC's `?input=` |
+| `zz.serve(app)`                   | Starts a Node server, like an Express app, and gives `{ handler, url, close }`              |
+| `zz.describeSchema(schema)`       | A few words on what a schema is, as zodzilla's messages put it                              |
+| `fc`                              | fast-check                                                                                  |
 
 A check that passes resolves to its counts (see [When good requests get turned away](#when-good-requests-get-turned-away)). A failed check throws a `CheckFailure`, with `pass` (`'valid'`, `'invalid'` or `'auth'`), `input`, `replay`, `thrown` and `failures` alongside the report. Every name is also exported on its own (`import { checkRoute } from 'zodzilla'`), but `zz` stops names like `check` clashing with yours.
 

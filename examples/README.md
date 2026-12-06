@@ -4,7 +4,7 @@ Small apps in different frameworks, each with tests that use zodzilla. Every exa
 
 | Example                | What it shows                                                                                                                                                        |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [hono](hono)           | `zz.checkRoute` on a Hono app that validates with `zValidator`. The buggy endpoint reads its body without checking it                                                |
+| [hono](hono)           | `zz.checkRoute` on a Hono app that validates bodies and query strings with `zValidator`. The buggy endpoint reads its body without checking it                       |
 | [elysia](elysia)       | `zz.checkRoute` on an Elysia app that validates with Zod. The buggy endpoint crashes on a coupon code nobody's set up                                                |
 | [express](express)     | `zz.serve` and `zz.checkRoute` on an Express app, with an error handler that logs crashes. The buggy endpoint crashes on a coupon code nobody's set up               |
 | [fastify](fastify)     | `zz.serve` and `zz.checkRoute` on a Fastify app, with an error handler that logs crashes. The buggy endpoint crashes on a coupon code nobody's set up                |

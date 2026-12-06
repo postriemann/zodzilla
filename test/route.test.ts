@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { zValidator } from '@hono/zod-validator'
+import { initTRPC } from '@trpc/server'
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch'
 import { Hono } from 'hono'
 import { bearerAuth } from 'hono/bearer-auth'
 import { jwt, sign } from 'hono/jwt'
@@ -319,6 +321,140 @@ describe('examples and replay', () => {
   })
 })
 
+describe('GET requests, query strings and path parameters', () => {
+  const Params = z.object({ org: z.uuid() })
+  const Query = z.object({
+    cursor: z.iso.datetime().optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    tag: z.array(z.string()).optional(),
+  })
+  const route = { method: 'GET', path: '/orgs/:org/orders', params: Params, query: Query } as const
+  const orders = () =>
+    new Hono().get('/orgs/:org/orders', zValidator('param', Params), zValidator('query', Query), (c) =>
+      c.json({ org: c.req.valid('param').org, limit: c.req.valid('query').limit ?? 20 }),
+    )
+
+  test('an endpoint that validates its path and query passes', async () => {
+    const stats = await checkRoute(orders().fetch, route)
+    expect(stats.valid.succeeded).toBe(stats.valid.runs)
+    // Broken encoding only has to be handled, and Hono makes sense of it; a bad path parameter may not route
+    expect(stats.invalid.rejected['400']).toBeGreaterThan(stats.invalid.runs / 2)
+    expect(Object.keys(stats.invalid.rejected).every((status) => ['200', '400', '404'].includes(status))).toBe(true)
+  })
+
+  test('a crash is reported with the whole request, and a pin with each part', async () => {
+    // Crashes on an empty tag
+    const app = new Hono().get('/orgs/:org/orders', zValidator('param', Params), zValidator('query', Query), (c) => {
+      const { tag } = c.req.valid('query')
+      return c.json({ initials: tag?.map((t) => t[0]!.toUpperCase()) })
+    })
+    const error = await failure(checkRoute(app.fetch, route))
+    expect(error.message).toMatch(/^GET \/orgs\/:org\/orders returned 500 for a valid request\n/)
+    expect(error.message).toMatch(/\n {2}request +GET \/orgs\/[0-9a-fA-F-]{36}\/orders\?(.*&)?tag=/)
+    expect(error.message).toMatch(
+      /\n {2}always test it +examples: \[\{ params: \{"org":"[0-9a-fA-F-]{36}"\}, query: \{.*\} \}\]/,
+    )
+    const input = error.input as { params: { org: string }; query: { tag: string[] } }
+    expect(input.query.tag.length).toBeGreaterThanOrEqual(2)
+    const again = await failure(checkRoute(app.fetch, { ...route, examples: [input] }))
+    expect(again.input).toEqual(input)
+  })
+
+  test('an endpoint that reads its query without checking it fails on a bad one', async () => {
+    const Paging = z.object({ limit: z.coerce.number().int().min(1).max(100).optional() })
+    const app = new Hono().get('/orgs/:org/orders', zValidator('param', Params), (c) => {
+      const limit = c.req.query('limit')
+      const pages = limit === undefined ? 1 : Math.ceil(500 / Number(limit))
+      if (!Number.isFinite(pages)) throw new RangeError(`no page size ${limit}`)
+      return c.json({ pages })
+    })
+    const error = await failure(checkRoute(app.fetch, { ...route, query: Paging, seed: 1 }))
+    expect(error.pass).toBe('invalid')
+    // A bad limit, or one with broken encoding, which Hono decodes to something just as bad
+    expect(error.message).toMatch(/^GET \/orgs\/:org\/orders (returned 500 for|accepted) an? (invalid )?request/)
+    expect(error.message).toMatch(/\n {2}why bad +(query\.limit: |its query has broken percent-encoding)/)
+  })
+
+  test('a bad path parameter may get a 404, since it may not match a route at all', async () => {
+    const app = new Hono().get('/orgs/:org/orders', zValidator('query', Query), (c) =>
+      Params.safeParse(c.req.param()).success ? c.json({}) : c.json({ error: 'no such org' }, 404),
+    )
+    await checkRoute(app.fetch, route)
+  })
+
+  test('broken percent-encoding must not crash the endpoint', async () => {
+    // Decodes the query string itself, which throws on a lone %
+    async function handler(request: Request) {
+      const search = new URL(request.url).search.slice(1)
+      const query: Record<string, string | string[]> = {}
+      for (const pair of search ? search.split('&') : []) {
+        const [key = '', value = ''] = pair.split('=').map(decodeURIComponent)
+        query[key] = key in query ? [query[key]!].flat().concat(value) : value
+      }
+      return Response.json({}, { status: z.object({ q: z.string().optional() }).safeParse(query).success ? 200 : 400 })
+    }
+    const error = await failure(
+      checkRoute(handler, { method: 'GET', path: '/search', query: z.object({ q: z.string().optional() }) }),
+    )
+    expect(error.message).toMatch(/^GET \/search threw on a request with broken percent-encoding in its query\n/)
+    expect(error.message).toMatch(/\n {2}request +GET \/search\?/)
+  })
+
+  test('query values arrive as text, so a z.number() gets a clear error', async () => {
+    const app = new Hono().get('/items', (c) => c.json({}))
+    await expect(
+      checkRoute(app.fetch, {
+        method: 'GET',
+        path: '/items',
+        query: z.object({ page: z.number() }),
+        maxRejections: 50,
+      }),
+    ).rejects.toThrow(/query strings carry only text.*z\.coerce\.number\(\)/)
+  })
+
+  test('header functions get the path with its query string', async () => {
+    const paths: string[] = []
+    await checkRoute(orders().fetch, {
+      ...route,
+      numRuns: 20,
+      headers: ({ path, body }) => {
+        paths.push(path)
+        expect(body).toBe('')
+        return {}
+      },
+    })
+    expect(paths.some((path) => /^\/orgs\/[^/]+\/orders\?/.test(path))).toBe(true)
+  })
+
+  test('a tRPC query, through the fetch adapter, with JSON in its query', async () => {
+    const t = initTRPC.create()
+    const Find = z.object({ id: z.string().min(1) })
+    const router = t.router({
+      find: t.procedure.input(Find).query(({ input }) => ({ id: input.id, found: input.id === 'ord_1' })),
+    })
+    const handler = (req: Request) => fetchRequestHandler({ endpoint: '/trpc', req, router, createContext: () => ({}) })
+    await checkRoute(handler, {
+      method: 'GET',
+      path: '/trpc/find',
+      query: Find,
+      ...zz.jsonQuery('input'),
+    })
+  })
+
+  test('misuse gets a clear error', async () => {
+    const app = new Hono()
+    await expect(checkRoute(app.fetch, { method: 'GET', path: '/orders', body: CreateOrder })).rejects.toThrow(
+      /GET requests have no body/,
+    )
+    await expect(checkRoute(app.fetch, { method: 'GET', path: '/orgs/:org/orders', query: Query })).rejects.toThrow(
+      /path has :org in it, so give params a schema/,
+    )
+    await expect(checkRoute(app.fetch, { method: 'GET', path: '/orders' })).rejects.toThrow(
+      /nothing to vary: give it a body, query or params schema/,
+    )
+  })
+})
+
 describe('misuse', () => {
   test("schemas JSON can't carry get a clear error", async () => {
     const Event = z.object({ at: z.date() })
@@ -328,10 +464,10 @@ describe('misuse', () => {
     ).rejects.toThrow(/something JSON can't carry, like z\.date\(\).*z\.coerce\.date\(\)/)
   })
 
-  test('GET is refused, since there is no body to send', async () => {
+  test('methods with no use here are refused', async () => {
     const app = new Hono()
-    await expect(checkRoute(app.fetch, { ...post, method: 'GET' as 'POST' })).rejects.toThrow(
-      /needs POST, PUT, PATCH or DELETE, not GET/,
+    await expect(checkRoute(app.fetch, { ...post, method: 'OPTIONS' as 'POST' })).rejects.toThrow(
+      /needs GET, HEAD, POST, PUT, PATCH or DELETE, not OPTIONS/,
     )
   })
 

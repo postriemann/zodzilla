@@ -1,12 +1,12 @@
 import fc from 'fast-check'
 import { safeParse } from 'zod/v4/core'
-import { type Schema, accepts, budgetedFilter, issueList, warnOnce, ZodzillaError } from './internal.js'
-import { acceptsAnything, invalid } from './invalid.js'
+import { type Schema, issueList, warnOnce, ZodzillaError } from './internal.js'
+import { acceptsAnything } from './invalid.js'
 import type { Options } from './options.js'
+import { type Bad, type Sent, clip, parseJson, requestsFor } from './requests.js'
 import {
   type CheckStats,
   type Note,
-  type Presentation,
   type Settings,
   Failures,
   frames,
@@ -18,19 +18,30 @@ import {
   tally,
   Verdict,
 } from './runner.js'
-import { valid } from './valid.js'
+
+export { jsonQuery, RawBody, rawBody } from './requests.js'
 
 // Written as a method so handlers typed with a Request subclass (like Next.js's NextRequest) still fit
 type FetchHandler = { handle(request: Request): Response | Promise<Response> }['handle']
 
-export interface RouteOptions<S extends Schema> extends Options {
-  /** The HTTP method. checkRoute sends a JSON body, so GET and HEAD aren't supported yet */
-  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-  /** The path the requests go to, like '/orders' */
+export interface RouteOptions<S extends Schema = Schema> extends Options {
+  method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  /** The path the requests go to, like '/orders', or with parameters filled in from `params`, like '/orders/:id' */
   path: string
   /** Schema for the JSON body the endpoint takes */
-  body: S
-  /** If given, the JSON a valid body gets back (with a 2xx status) must match it */
+  body?: S
+  /** Schema for the path parameters, a z.object() with a field for each :name in the path */
+  params?: Schema
+  /** Schema for the query string. By default each field is sent as name=value, and a list as the name repeated */
+  query?: Schema
+  /** Writes the query string (the part after the ?) for a value, when it isn't sent field by field */
+  encodeQuery?: (query: unknown) => string
+  /**
+   * Reads a query string back, as the endpoint does, with encodeQuery, so zodzilla can judge queries as the
+   * endpoint sees them. zz.jsonQuery(name) gives both, for a query that's JSON in one field
+   */
+  decodeQuery?: (text: string) => unknown
+  /** If given, the JSON a valid request gets back (with a 2xx status) must match it */
   response?: Schema
   /** Statuses a valid body may get besides 2xx and 3xx, like [404, 409]. Anything else is a failure */
   allowStatus?: readonly number[]
@@ -39,7 +50,7 @@ export interface RouteOptions<S extends Schema> extends Options {
    * zodzilla warns when none do, since then the check only tested the endpoint turning bodies away
    */
   minSuccesses?: number
-  /** Statuses an invalid body must get. Default [400, 422] */
+  /** Statuses an invalid request must get. Default [400, 422], and a bad path parameter may also get a 404 */
   rejectStatus?: readonly number[]
   /**
    * Headers to send with every request. content-type is already application/json. A function is called for each
@@ -72,7 +83,10 @@ export interface RouteOptions<S extends Schema> extends Options {
    * the report
    */
   captureLogs?: (record: (entry: unknown) => void) => () => void
-  /** Bodies to always try first, like the `always test it` line from an earlier failure */
+  /**
+   * Requests to always try first, like the `always test it` line from an earlier failure: bodies, or once the
+   * route has params or a query, objects like { params, query, body }
+   */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
   replay?: string
@@ -103,35 +117,23 @@ export interface OutgoingRequest {
 const headersFrom = async (source: HeaderSource | undefined, request: OutgoingRequest) =>
   typeof source === 'function' ? await source(request) : (source ?? {})
 
-/** A request body sent exactly as written, for pinning bodies that aren't valid JSON */
-export class RawBody {
-  constructor(readonly text: string) {}
-}
-
-export const rawBody = (text: string) => new RawBody(text)
-
-interface BadBody {
-  text: string
-  /** The body parsed, when it's valid JSON */
-  value?: unknown
-}
-
 type Reply = { status: number; text: string; logged: unknown } | { error: unknown }
 
 /**
- * Fuzzes an HTTP endpoint through a fetch-style handler (Request in, Response out). Valid bodies must
- * not get a 4xx or 5xx (beyond `allowStatus`); invalid bodies, including broken JSON, must get a 400 or
- * 422 (or `rejectStatus`). Resolves to counts of what happened to the requests.
+ * Fuzzes an HTTP endpoint through a fetch-style handler (Request in, Response out). Valid requests must
+ * not get a 4xx or 5xx (beyond `allowStatus`); invalid ones, including broken JSON, must get a 400 or 422
+ * (or `rejectStatus`). Resolves to counts of what happened to the requests.
  */
 export async function checkRoute<S extends Schema>(
   handler: FetchHandler,
   options: RouteOptions<S>,
 ): Promise<CheckStats> {
   const { method, path, body: schema } = options
-  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    throw new ZodzillaError(`checkRoute sends a JSON body, so it needs POST, PUT, PATCH or DELETE, not ${method}`)
+  if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    throw new ZodzillaError(`checkRoute needs GET, HEAD, POST, PUT, PATCH or DELETE, not ${method}`)
   }
   const subject = `${method} ${path}`
+  checkRouteShape(options, subject)
   const settings: Settings = {
     subject,
     callSite: frames(new Error()),
@@ -140,7 +142,7 @@ export async function checkRoute<S extends Schema>(
     maxFailures: maxFailuresFrom(options.maxFailures),
   }
   const found = new Failures(settings)
-  if (acceptsAnything(schema)) {
+  if (schema && acceptsAnything(schema)) {
     warnOnce(
       schema,
       `The body schema for ${subject} accepts any value (through a .catch() or z.unknown(), say), so the only ` +
@@ -152,16 +154,23 @@ export async function checkRoute<S extends Schema>(
   const rejectStatus = options.rejectStatus ?? [400, 422]
   const budget = options.maxRejections ?? 1000
   const stats = newStats()
+  const requests = requestsFor(options, options, subject, budget)
+  // A route that takes only a body talks about bodies, as it always has
+  const noun = requests.bodyOnly ? 'body' : 'request'
 
   // Credentials go with every request, unless the auth pass hands in broken ones
-  const send = async (text: string, credentials?: Record<string, string>): Promise<Reply> => {
-    const outgoing = { method, path, body: text }
+  const send = async ({ url, text }: Sent, credentials?: Record<string, string>): Promise<Reply> => {
+    const outgoing = { method, path: url, body: text ?? '' }
     const headers = {
-      'content-type': 'application/json',
+      ...(text === undefined ? {} : { 'content-type': 'application/json' }),
       ...(await headersFrom(options.headers, outgoing)),
       ...(credentials ?? (await headersFrom(options.auth?.headers, outgoing))),
     }
-    const request = new Request(new URL(path, 'http://localhost'), { method, headers, body: text })
+    const request = new Request(new URL(url, 'http://localhost'), {
+      method,
+      headers,
+      ...(text === undefined ? {} : { body: text }),
+    })
     // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and
     // so the report can show what crashed and where
     const logged: unknown[] = []
@@ -195,28 +204,27 @@ export async function checkRoute<S extends Schema>(
     ['status', String(reply.status)],
     ['response', clip(reply.text) || '(empty)'],
   ]
-  const examples = (options.examples ?? []).map((example) => exampleBody(example, schema))
-  const goodBodies = jsonBodies(schema, options, subject, budget)
+  const examples = (options.examples ?? []).map(requests.example)
 
   await runPass(
     'valid',
-    goodBodies,
-    examples.filter((e) => e.valid).map((e) => e.text),
-    async (text) => {
+    requests.good,
+    examples.flatMap((e) => (e.good ? [e.request] : [])),
+    async (sent) => {
       stats.valid.runs++
-      const reply = await send(text)
-      if ('error' in reply) throw new Verdict(`${subject} threw on a valid body`, { thrown: reply.error })
+      const reply = await send(sent)
+      if ('error' in reply) throw new Verdict(`${subject} threw on a valid ${noun}`, { thrown: reply.error })
       const logged = { thrown: reply.logged, thrownBy: 'Logged while handling it' }
       // Fastify, for one, turns away JSON with a __proto__ key, which prototype poisoning relies on. That's a
       // fair answer, even though the schema accepts the rest of the body
-      const poisonous = rejectStatus.includes(reply.status) && /"__proto__":/.test(text)
+      const poisonous = rejectStatus.includes(reply.status) && /"__proto__":/.test(sent.text ?? '')
       if (reply.status >= 400 && !allowStatus.includes(reply.status) && !poisonous) {
-        throw new Verdict(`${subject} returned ${reply.status} for a valid body`, {
+        throw new Verdict(`${subject} returned ${reply.status} for a valid ${noun}`, {
           notes: replyNotes(reply),
           ...logged,
         })
       }
-      if (options.response && reply.status < 300) {
+      if (options.response && reply.status < 300 && method !== 'HEAD') {
         const json = parseJson(reply.text)
         const result = json.ok ? safeParse(options.response, json.value) : undefined
         if (!result?.success) {
@@ -229,7 +237,7 @@ export async function checkRoute<S extends Schema>(
       if (reply.status >= 400) tally(stats.valid.refused, String(reply.status))
       else stats.valid.succeeded++
     },
-    (text) => presentBody({ text, value: JSON.parse(text) }),
+    requests.present,
     settings,
     found,
   )
@@ -237,42 +245,41 @@ export async function checkRoute<S extends Schema>(
     stats.valid,
     options.minSuccesses,
     settings,
-    {
-      inputs: 'valid bodies sent to',
-      verb: 'got',
-      option: 'allowStatus',
-    },
+    { inputs: `valid ${requests.bodyOnly ? 'bodies' : 'requests'} sent to`, verb: 'got', option: 'allowStatus' },
     found,
   )
 
   await runPass(
     'invalid',
-    badBodies(schema, options, goodBodies, budget),
-    examples.filter((e) => !e.valid),
-    async (bad) => {
+    requests.bad,
+    examples.flatMap((e) => (e.good ? [] : [e.request])),
+    async (bad: Bad) => {
       stats.invalid.runs++
-      const reply = await send(bad.text)
-      const why: Note = [
-        'why bad',
-        'value' in bad ? issueList(safeParse(schema, bad.value).error?.issues ?? [], 'body') : "it isn't valid JSON",
-      ]
-      if ('error' in reply)
-        throw new Verdict(`${subject} threw on an invalid body`, { thrown: reply.error, notes: [why] })
-      if (rejectStatus.includes(reply.status)) return tally(stats.invalid.rejected, String(reply.status))
-      const expected = rejectStatus.join(' or ')
+      const reply = await send(bad)
+      const why: Note = ['why bad', requests.why(bad)]
+      const what = bad.malformed
+        ? `a request with broken percent-encoding in its ${bad.part === 'params' ? 'path' : 'query'}`
+        : `an invalid ${noun}`
+      if ('error' in reply) throw new Verdict(`${subject} threw on ${what}`, { thrown: reply.error, notes: [why] })
+      // Broken encoding only has to be handled: a lenient decoder may well make sense of it
+      const expected = bad.part === 'params' && !rejectStatus.includes(404) ? [...rejectStatus, 404] : rejectStatus
+      if (bad.malformed ? reply.status < 500 : expected.includes(reply.status)) {
+        return tally(stats.invalid.rejected, String(reply.status))
+      }
+      const instead = bad.malformed ? 'instead of handling it' : `instead of rejecting it with ${expected.join(' or ')}`
       const headline =
         reply.status >= 500
-          ? `${subject} returned ${reply.status} for an invalid body, instead of rejecting it with ${expected}`
+          ? `${subject} returned ${reply.status} for ${what}, ${instead}`
           : reply.status < 400
-            ? `${subject} accepted an invalid body`
-            : `${subject} rejected an invalid body with ${reply.status}, not ${expected}. If that's on purpose, set rejectStatus`
+            ? `${subject} accepted ${what}`
+            : `${subject} rejected ${what} with ${reply.status}, not ${expected.join(' or ')}. If that's on purpose, set rejectStatus`
       throw new Verdict(headline, {
         notes: [why, ...replyNotes(reply)],
         thrown: reply.logged,
         thrownBy: 'Logged while handling it',
       })
     },
-    presentBody,
+    requests.present,
     settings,
     found,
   )
@@ -285,13 +292,13 @@ export async function checkRoute<S extends Schema>(
   const turnedAway = (stats.auth = { runs: 0, rejected: {} })
   await runPass(
     'auth',
-    fc.tuple(goodBodies, breaks),
+    fc.tuple(requests.good, breaks),
     [],
-    async ([text, broken]) => {
+    async ([sent, broken]) => {
       turnedAway.runs++
-      const good = await headersFrom(auth.headers, { method, path, body: text })
+      const good = await headersFrom(auth.headers, { method, path: sent.url, body: sent.text ?? '' })
       const { credentials, phrase } = breakCredentials(good, broken)
-      const reply = await send(text, credentials)
+      const reply = await send(sent, credentials)
       const what = `a request with ${phrase}`
       const notes: Note[] = [['credentials', phrase === 'no credentials' ? 'none' : phrase.replace(/^its /, '')]]
       // Kinds leave out how the credentials were broken, which is often not what matters
@@ -302,9 +309,9 @@ export async function checkRoute<S extends Schema>(
         ? auth.rejectStatus.includes(reply.status)
         : reply.status >= 400 && reply.status < 500
       // A 4xx that isn't about credentials, like a 404, may come from the handler after it let the request in.
-      // If good credentials get the same status for the same body, the broken ones made no difference
+      // If good credentials get the same status for the same request, the broken ones made no difference
       if (rejected && !auth.rejectStatus && reply.status !== 401 && reply.status !== 403) {
-        const control = await send(text)
+        const control = await send(sent)
         if (!('error' in control) && control.status === reply.status) {
           throw new Verdict(
             `${subject} let in ${what}, which got ${reply.status} just as good credentials do. ` +
@@ -333,13 +340,29 @@ export async function checkRoute<S extends Schema>(
         kind: reply.status < 400 ? 'let in' : `got ${reply.status}`,
       })
     },
-    // A pinned body can't bring back broken credentials, so there's no `always test it` line
-    ([text]) => ({ ...presentBody({ text, value: JSON.parse(text) }), pin: undefined }),
+    // A pinned request can't bring back broken credentials, so there's no `always test it` line
+    ([sent]) => ({ ...requests.present(sent), pin: undefined }),
     settings,
     found,
   )
   found.report()
   return stats
+}
+
+/** Checks that the route's options fit together, before anything is generated */
+function checkRouteShape({ method, path, body, params, query }: RouteOptions<Schema>, subject: string) {
+  if (body && (method === 'GET' || method === 'HEAD')) {
+    throw new ZodzillaError(
+      `${method} requests have no body, so ${subject} can't take one. Use query or params instead`,
+    )
+  }
+  if (!body && !params && !query) {
+    throw new ZodzillaError(`${subject} has nothing to vary: give it a body, query or params schema`)
+  }
+  const names = path.match(/:\w+/g) ?? []
+  if (names.length && !params) {
+    throw new ZodzillaError(`${subject}'s path has ${names.join(' and ')} in it, so give params a schema for them`)
+  }
 }
 
 // Ways to break credentials, first the one shrinking settles on: sending none at all
@@ -408,53 +431,6 @@ function breakCredentials(
   return set(withToken(token.slice(0, at)), 'cut short')
 }
 
-/** Bodies the schema accepts, as JSON text. Each one is checked after a JSON round trip, since that's what the endpoint gets */
-function jsonBodies(schema: Schema, options: Options, subject: string, budget: number): fc.Arbitrary<string> {
-  return budgetedFilter(
-    valid(schema, options).map(toJson),
-    (text) => text !== undefined && accepts(schema, JSON.parse(text)),
-    budget,
-    () =>
-      `Couldn't build a valid JSON body for ${subject}: ${budget} bodies in a row stopped matching the schema ` +
-      "after going through JSON. That usually means it uses something JSON can't carry, like z.date(), " +
-      'z.bigint() or z.map(). For a JSON body use z.coerce.date() or z.iso.datetime() instead',
-  ) as fc.Arbitrary<string>
-}
-
-/** Bodies the schema rejects (after a JSON round trip), plus some that aren't JSON at all */
-function badBodies(
-  schema: Schema,
-  options: Options,
-  goodBodies: fc.Arbitrary<string>,
-  budget: number,
-): fc.Arbitrary<BadBody> {
-  const broken = fc.oneof(
-    fc.constantFrom('', '{', '[', 'undefined', 'NaN', "{'single': 'quotes'}", '{"trailing": "comma",}'),
-    // A real body cut off part way, like a dropped connection
-    fc.tuple(goodBodies, fc.nat()).map(([text, at]) => text.slice(0, at % Math.max(text.length, 1))),
-  )
-  const notJson = budgetedFilter(
-    broken,
-    (text) => !parseJson(text).ok,
-    budget,
-    () => "Couldn't generate broken JSON",
-  ).map((text): BadBody => ({ text }))
-  let rejected: fc.Arbitrary<BadBody>
-  try {
-    rejected = budgetedFilter(
-      invalid(schema, options).map((bad) => toJson(bad.value)),
-      (text) => text !== undefined && !accepts(schema, JSON.parse(text)),
-      budget,
-      () => `Couldn't generate an invalid JSON body: ${budget} in a row became valid after going through JSON`,
-    ).map((text): BadBody => ({ text: text!, value: JSON.parse(text!) }))
-  } catch (error) {
-    // A schema that accepts any value only has broken JSON to reject
-    if (error instanceof ZodzillaError) return notJson
-    throw error
-  }
-  return fc.oneof({ weight: 9, arbitrary: rejected }, { weight: 1, arbitrary: notJson })
-}
-
 /** The error in a log entry: the entry itself, or the `err` or `error` field of an object or JSON line, like pino's */
 function errorIn(entry: unknown): Error | undefined {
   if (entry instanceof Error) return entry
@@ -475,44 +451,3 @@ function errorIn(entry: unknown): Error | undefined {
   }
   return undefined
 }
-
-function exampleBody(example: unknown, schema: Schema): BadBody & { valid: boolean } {
-  if (example instanceof RawBody) {
-    const json = parseJson(example.text)
-    return json.ok
-      ? { text: example.text, value: json.value, valid: accepts(schema, json.value) }
-      : { text: example.text, valid: false }
-  }
-  const text = toJson(example)
-  if (text === undefined) throw new ZodzillaError(`Can't send this example as a JSON body: ${fc.stringify(example)}`)
-  const value: unknown = JSON.parse(text)
-  return { text, value, valid: accepts(schema, value) }
-}
-
-function presentBody(body: BadBody): Presentation {
-  const isJson = 'value' in body
-  return {
-    input: isJson ? body.value : body.text,
-    rows: [['body', clip(body.text) || '(empty)']],
-    pin: isJson ? fc.stringify(body.value) : `zz.rawBody(${JSON.stringify(body.text)})`,
-  }
-}
-
-function toJson(value: unknown): string | undefined {
-  try {
-    return JSON.stringify(value)
-  } catch {
-    // BigInts and circular structures can't be sent as JSON
-    return undefined
-  }
-}
-
-function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
-  try {
-    return { ok: true, value: JSON.parse(text) }
-  } catch {
-    return { ok: false }
-  }
-}
-
-const clip = (text: string) => (text.length > 200 ? `${text.slice(0, 200)}…` : text)
