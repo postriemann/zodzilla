@@ -95,6 +95,27 @@ describe('checkRoute fails, with a report', () => {
     expect(firstFrame).toMatch(/route\.test\.ts/)
   })
 
+  test('a logged error shows its cause chain, and the code frame comes from the deepest cause', async () => {
+    function lookUpCoupon(code: string) {
+      if (code.trim() === '') throw new RangeError('coupon code is blank')
+      return 0
+    }
+    const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) => {
+      const { coupon } = c.req.valid('json')
+      try {
+        return c.json({ discount: coupon === undefined ? 0 : lookUpCoupon(coupon) }, 201)
+      } catch (error) {
+        throw new Error('Something went wrong', { cause: error })
+      }
+    })
+    const error = await failure(checkRoute(app.fetch, post))
+    expect(error.message).toMatch(
+      /\n\nLogged while handling it: Error: Something went wrong <- RangeError: coupon code is blank$/,
+    )
+    const firstFrame = error.stack?.split('\n').find((line) => /^\s+at /.test(line))
+    expect(firstFrame).toMatch(/lookUpCoupon .*route\.test\.ts/)
+  })
+
   test("when the response doesn't match the response schema", async () => {
     const app = new Hono().post('/orders', zValidator('json', CreateOrder), (c) =>
       c.json({ id: 1, units: 'lots' }, 201),

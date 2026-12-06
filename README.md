@@ -87,6 +87,14 @@ Logged while handling it: TypeError: Cannot read properties of undefined (readin
 - **status** and **response** are what your endpoint sent back.
 - **Logged while handling it** is the error your server logged, and the code below it is the line that crashed. Hono turned the crash into a plain 500, but zodzilla caught the log on the way.
 
+Errors often wrap the one that matters, so when an error has a `cause`, the report follows it, up to six deep:
+
+```
+Thrown by orders.list: Error: Something went wrong <- Error: Query failed <- DatabaseError [22008]: date/time field value out of range: "0"
+```
+
+An error's `code`, like a Postgres error code, goes in square brackets. The code under the line comes from the deepest error thrown in your own code, not in `node_modules`.
+
 ## Fixing a bug
 
 The last two lines of the report are there to copy.
@@ -171,7 +179,7 @@ CheckFailure: orders.create threw on valid input
   input            {"items":[{"sku":"","qty":1}],"coupon":" "}
   ...
 
-Thrown by orders.create: TRPCError: Cannot read properties of undefined (reading 'percent')
+Thrown by orders.create: TRPCError [INTERNAL_SERVER_ERROR] <- TypeError: Cannot read properties of undefined (reading 'percent')
  ❯ router.ts:16:61
      16|       const discount = input.coupon ? COUPONS[input.coupon].percent : 0
        |                                                             ^

@@ -153,6 +153,78 @@ describe('check fails, with a report', () => {
   })
 })
 
+describe('errors with causes', () => {
+  const Page = z.object({ cursor: z.string() })
+  // Stands in for a database driver, two layers down from the code under test
+  function runQuery() {
+    throw Object.assign(new Error('date/time field value out of range: "0"'), { code: '22008' })
+  }
+  function fetchPage(raw: unknown) {
+    Page.parse(raw)
+    try {
+      runQuery()
+    } catch (error) {
+      throw new Error('Query failed', { cause: error })
+    }
+  }
+  const listOrders = (raw: unknown) => {
+    try {
+      fetchPage(raw)
+    } catch (error) {
+      if (error instanceof z.ZodError) throw error
+      throw new Error('Something went wrong', { cause: error })
+    }
+  }
+
+  test('reports show the whole chain, with codes, and the code frame comes from the deepest cause', async () => {
+    const error = await failure(check(listOrders, { input: Page }))
+    expect(error.message).toMatch(
+      /\n\nThrown by listOrders: Error: Something went wrong <- Error: Query failed <- Error \[22008\]: date\/time field value out of range: "0"$/,
+    )
+    const firstFrame = error.stack?.split('\n').find((line) => /^\s+at /.test(line))
+    expect(firstFrame).toMatch(/runQuery .*check\.test\.ts/)
+  })
+
+  test('a cause with the same message as its wrapper is named, not repeated', async () => {
+    const fn = (raw: unknown) => {
+      Page.parse(raw)
+      const crash = new TypeError('x is undefined')
+      throw Object.assign(new Error(crash.message, { cause: crash }), { name: 'TRPCError', code: 'INTERNAL' })
+    }
+    const error = await failure(check(fn, { input: Page }))
+    expect(error.message).toMatch(/\n\nThrown by fn: TRPCError \[INTERNAL\] <- TypeError: x is undefined$/)
+  })
+
+  test('long and circular chains are cut short', async () => {
+    const fn = (raw: unknown) => {
+      Page.parse(raw)
+      let error = new Error('level 0')
+      for (let level = 1; level < 10; level++) error = new Error(`level ${level}`, { cause: error })
+      throw error
+    }
+    const long = await failure(check(fn, { input: Page }))
+    expect(long.message).toMatch(/Thrown by fn: Error: level 9 <- (Error: level \d <- ){5}…$/)
+
+    const circular = (raw: unknown) => {
+      Page.parse(raw)
+      const a = new Error('a')
+      a.cause = new Error('b', { cause: a })
+      throw a
+    }
+    const looped = await failure(check(circular, { input: Page }))
+    expect(looped.message).toMatch(/Thrown by circular: Error: a <- Error: b$/)
+  })
+
+  test('causes that are not errors are shown as values', async () => {
+    const fn = (raw: unknown) => {
+      Page.parse(raw)
+      throw new Error('failed', { cause: { status: 503 } })
+    }
+    const error = await failure(check(fn, { input: Page }))
+    expect(error.message).toMatch(/Thrown by fn: Error: failed <- \{"status":503\}$/)
+  })
+})
+
 describe('allowErrors', () => {
   class NotFound extends Error {}
   const findOrder = (raw: unknown) => {

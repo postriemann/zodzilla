@@ -90,20 +90,54 @@ export async function runPass<T>(
     ...(pin === undefined ? [] : [row(['always test it', `examples: [${pin}]`])]),
   ]
   const { thrown } = verdict
-  if (thrown !== undefined) {
-    const what =
-      thrown instanceof Error
-        ? `${thrown.name}: ${thrown.message}`
-        : typeof thrown === 'string'
-          ? thrown
-          : fc.stringify(thrown)
-    lines.push('', `${verdict.thrownBy ?? `Thrown by ${subject}`}: ${what}`)
-  }
+  if (thrown !== undefined) lines.push('', `${verdict.thrownBy ?? `Thrown by ${subject}`}: ${describeThrown(thrown)}`)
   const failure = new CheckFailure(lines.join('\n'), pass, input, token, thrown)
   // Point the stack (and test runners' code frames) at where the code threw, or else at the check call
-  const location = frames(thrown)
+  const location = whereThrown(thrown)
   failure.stack = [`${failure.name}: ${failure.message}`, ...(location.length ? location : callSite)].join('\n')
   throw failure
+}
+
+// Wrappers like "Something went wrong" hide the error that matters a few causes down, so reports follow the
+// chain this far
+const MAX_CAUSES = 6
+
+/** An error and its causes, outermost first, stopping at a cycle and one past MAX_CAUSES */
+function causes(thrown: unknown): unknown[] {
+  const chain = [thrown]
+  for (let at = thrown; at instanceof Error && at.cause !== undefined && chain.length <= MAX_CAUSES;) {
+    at = at.cause
+    if (chain.includes(at)) break
+    chain.push(at)
+  }
+  return chain
+}
+
+/** What was thrown and why, like `Error: Query failed <- DatabaseError [22008]: date/time field value out of range` */
+function describeThrown(thrown: unknown): string {
+  const chain = causes(thrown)
+  const links = chain.slice(0, MAX_CAUSES).map((error, i) => {
+    if (!(error instanceof Error)) return typeof error === 'string' ? error : fc.stringify(error)
+    // A string code, like a Postgres SQLSTATE or tRPC's INTERNAL_SERVER_ERROR, says what kind of error it is
+    const { code } = error as { code?: unknown }
+    const name = typeof code === 'string' && !error.message.includes(code) ? `${error.name} [${code}]` : error.name
+    // A wrapper that copies its cause's message only needs naming
+    const next = chain[i + 1]
+    return !error.message || (next instanceof Error && next.message === error.message)
+      ? name
+      : `${name}: ${error.message}`
+  })
+  return [...links, ...(chain.length > MAX_CAUSES ? ['…'] : [])].join(' <- ')
+}
+
+/** Where the code threw: the stack of the deepest cause with a frame outside node_modules, or else the outermost */
+function whereThrown(thrown: unknown): string[] {
+  const own = causes(thrown)
+    .slice(0, MAX_CAUSES)
+    .map(frames)
+    .reverse()
+    .find((stack) => stack.some((line) => !line.includes('/node_modules/')))
+  return own ?? frames(thrown)
 }
 
 const row = ([label, text]: Note) => `  ${label.padEnd(16)} ${text}`

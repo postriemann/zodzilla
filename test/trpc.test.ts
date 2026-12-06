@@ -60,7 +60,10 @@ describe('tRPC through a caller', () => {
     )
     // Named after the procedure, not tRPC's proxy
     expect(error.message).toMatch(/^orders\.createWithCoupon threw on valid input\n/)
-    expect(error.message).toMatch(/Thrown by orders\.createWithCoupon: TRPCError: Cannot read properties of undefined/)
+    // tRPC wraps the crash, so the report shows both
+    expect(error.message).toMatch(
+      /Thrown by orders\.createWithCoupon: TRPCError \[INTERNAL_SERVER_ERROR\] <- TypeError: Cannot read properties of undefined/,
+    )
     expect((error.thrown as TRPCError).code).toBe('INTERNAL_SERVER_ERROR')
     // tRPC copies the crash's stack onto its error, so the report points at the procedure
     const firstFrame = error.stack?.split('\n').find((line) => /^\s+at /.test(line))
@@ -88,7 +91,9 @@ describe('tRPC over HTTP', () => {
       zz.checkRoute(handler, { method: 'POST', path: '/trpc/orders.createWithCoupon', body: CreateOrder }),
     )
     expect(error.message).toMatch(/^POST \/trpc\/orders\.createWithCoupon returned 500 for a valid body\n/)
-    expect(error.message).toMatch(/\n\nLogged while handling it: TRPCError: Cannot read properties of undefined/)
+    expect(error.message).toMatch(
+      /\n\nLogged while handling it: TRPCError \[INTERNAL_SERVER_ERROR\] <- TypeError: Cannot read properties of undefined/,
+    )
     const firstFrame = error.stack?.split('\n').find((line) => /^\s+at /.test(line))
     expect(firstFrame).toMatch(/trpc\.test\.ts/)
   })
