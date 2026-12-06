@@ -39,6 +39,10 @@ jobs:
       - name: Test
         run: nix develop --command pnpm test
 
+      # zodzilla/view in the runner's Google Chrome: end-to-end tests, and snapshots of every page
+      - name: Test the view in Chrome
+        run: nix develop --command pnpm test:e2e
+
       # The oldest Node zodzilla supports, from its own dev shell in the flake
       - name: Test on Node 22
         run: nix develop .#node22 --command pnpm test

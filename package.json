@@ -66,6 +66,8 @@
     "prepack": "pnpm build",
     "test": "vitest run",
     "test:deep": "NUM_RUNS=3000 vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "test:e2e:update": "UPDATE_SCREENSHOTS=1 vitest run --config vitest.e2e.config.ts -u",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
@@ -78,6 +80,7 @@
     "fast-check": "^4.11.0",
     "fastify": "^5.12.8",
     "hono": "^4.13.23",
+    "playwright-core": "^1.65.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "zod": "^4.6.7"

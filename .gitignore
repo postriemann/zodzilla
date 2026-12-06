@@ -2,3 +2,4 @@ node_modules/
 dist/
 .direnv/
 coverage/
+test/e2e/__screenshots__/failed/

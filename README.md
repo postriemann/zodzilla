@@ -1236,6 +1236,9 @@ pnpm install
 pnpm test
 pnpm typecheck
 pnpm bench       # values generated, checks run and Zod parses per second
+pnpm test:e2e    # zodzilla/view in Chrome: end-to-end, and snapshots of every page
 ```
+
+`pnpm test:e2e` drives the installed Google Chrome, or the one `ZODZILLA_CHROME` points to. Its snapshot tests feed the page the same events every time, and check each page's structure, as its accessibility tree has it, and how it looks, against a screenshot for your platform. When a change to the page is meant, `pnpm test:e2e:update` writes new snapshots and screenshots. Look at them before checking them in. A failing screenshot leaves the new one and a diff in `test/e2e/__screenshots__/failed/`.
 
 To release a new version, see [RELEASING.md](RELEASING.md).
