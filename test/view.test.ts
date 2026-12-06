@@ -250,3 +250,48 @@ describe('choosing checks in the page', () => {
     live = undefined
   })
 })
+
+describe('exporting results as JSON', () => {
+  let live: View | undefined
+  afterEach(async () => {
+    await live?.close()
+    live = undefined
+  })
+
+  test('gives every check, its steps, and each failure in full, for an agent to debug from', async () => {
+    live = await view({ checks: { flows: [notes({ planted: true })], options: { numRuns: 30 } } })
+    await zz.checkFlow(notes(), { numRuns: 5, onEvent: live.onEvent })
+    await zz.checkFlow(notes({ planted: true }), { onEvent: live.onEvent }).catch(() => {})
+    const exported = await (await fetch(`${live.url}export.json`)).json()
+    expect(exported).toMatchObject({
+      format: 'zodzilla-view-export',
+      version: 1,
+      about: expect.stringContaining('ZODZILLA_REPLAY'),
+    })
+    const [check] = exported.checks
+    expect(check).toMatchObject({ name: 'notes', kind: 'flow', status: 'failed' })
+    expect(check.simplifyingTries).toBeGreaterThan(0)
+    const get = check.steps[1]
+    expect(get).toMatchObject({ step: 2, endpoint: 'notes.get', expect: 'success', after: [1] })
+    // Tries at simplifying the failure aren't counted with the runs
+    expect(get.outcomes.crash).toBeLessThanOrEqual(check.runs)
+    expect(get.ms.p95).toEqual(expect.any(Number))
+    expect(get.recentCalls.length).toBeGreaterThan(0)
+    expect(check.failures[0]).toMatchObject({
+      step: 2,
+      headline: 'notes step 2 (notes.get) crashed on valid input',
+      report: expect.stringContaining('Thrown by notes.get'),
+      replay: expect.stringMatching(/^flow:/),
+      plan: { format: 'zodzilla-flow-plan' },
+    })
+  })
+
+  test('gives one check, by name', async () => {
+    live = await view()
+    await zz.checkFlow(notes(), { numRuns: 2, onEvent: live.onEvent })
+    const one = await (await fetch(`${live.url}export.json?check=notes`)).json()
+    expect(one.checks.map((c: { name: string }) => c.name)).toEqual(['notes'])
+    const none = await (await fetch(`${live.url}export.json?check=other`)).json()
+    expect(none.checks).toEqual([])
+  })
+})

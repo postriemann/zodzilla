@@ -905,11 +905,12 @@ const records = await zz.runPlan(plan, async (step, input) => {
 
 ### Watching flows live
 
-`zodzilla/view` starts a page that shows flows as they're checked:
+`zodzilla/view` starts a page that shows checks as they run:
 
-- **The flow as a graph:** each step as a card, linked to the steps it refers to, with how its calls were sorted and their p95 time. A card lights up as each call reaches it.
-- **An inspector** for the step you click: its calls, success rate, crashes, p50, p95 and p99 times, a histogram of its times, how its calls were sorted, and its latest calls, with what each sent and got back.
-- **An event log** of every call as it happens, and a bar along the bottom with any failures.
+- **An overview** of every check run: how many passed and failed, each failure, and a table of results.
+- **A page for each check:** its steps as a graph, each card with how its calls were sorted and their p95 time, lit up as calls reach it; an inspector for the step you click, with its times as a histogram and its latest calls, with what each sent and got back; and every call, latest first.
+- **Each failure in full:** the report, as the test runner would show it, with buttons to copy it, its replay token, and the simplified plan that fails. Calls made while simplifying a failure are counted apart, so they don't swamp the rest.
+- **A hint** when a check's calls never succeeded, like an endpoint whose every call stopped at "not found", with what to try instead.
 
 ```ts
 import { view } from 'zodzilla/view'
@@ -920,7 +921,9 @@ console.log(live.url) // http://127.0.0.1:53121/
 test('collaborating on a project', () => zz.checkFlow(collaborate, { actors, onEvent: live.onEvent }))
 ```
 
-It listens on loopback only, since what it shows can include your app's data. A page opened late catches up on what's happened so far, and once the checks finish, the page keeps what it's shown. `view({ keepOpen: true })` keeps the process running so the page stays live, and `view({ port })` picks the port.
+It listens on loopback only, since what it shows can include your app's data. A page opened late catches up on what's happened so far, a check's page has its own address to link to, and `/` jumps to search. Once the checks finish, the page keeps what it's shown. `view({ keepOpen: true })` keeps the process running so the page stays live, and `view({ port })` picks the port.
+
+**Export JSON** downloads everything the view has seen, and **Copy JSON** copies it, to hand to a coding agent to debug from. It's also at `/export.json`, or `/export.json?check=<name>` for one check, for an agent to fetch itself. It has each check's steps, how their calls were sorted, their times and latest calls, and each failure's full report, replay token and plan, with a note on how to rerun one and keep it as a regression test.
 
 To pick what to check from the page, give `view` the checks it may run:
 
@@ -933,7 +936,7 @@ console.log(live.url)
 await live.closed // until you press Finish in the page
 ```
 
-The page lists them in a sidebar: the flows, and the endpoints by the first part of their names, with a filter. Tick the ones you want, choose how many runs each gets, and press Run. Flows run as they are. Endpoints run one at a time, each as a flow of one step, with bad input too, or together as [chains](#chains), drawn as a graph of which endpoints make the ids others take. Each check opens in its own tab as it starts, and Stop stops after the one running. Only the page itself can start checks: it carries a token that other sites can't read, and the view only runs checks it was given.
+The page lists them in a sidebar: the flows, and the endpoints by the first part of their names, with a search and filters for what failed, passed or hasn't run, and a dot by each saying which. Tick the ones you want, or a whole group, choose how many runs each gets, and press Run. Flows run as they are. Endpoints run one at a time, each as a flow of one step, with bad input too, or together as [chains](#chains), drawn as a graph of which endpoints make the ids others take. The overview fills in as each check finishes, and Stop stops after the one running. Only the page itself can start checks: it carries a token that other sites can't read, and the view only runs checks it was given.
 
 `onEvent` works on its own, too: it's told about the flow, each run, each step and each failure, as plain data, to send wherever you like. `zz.checkChains` takes it as well.
 
