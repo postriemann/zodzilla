@@ -41,3 +41,4 @@ export {
   type SuiteReport,
 } from './suite.js'
 export { idLike, type Isolation } from './isolation.js'
+export { OfflineError } from './offline.js'

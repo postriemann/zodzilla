@@ -4,6 +4,7 @@ import { type Schema, accepts, issueList, ZodzillaError } from './internal.js'
 import { type InvalidInput, describeInvalid, invalid } from './invalid.js'
 import { type Isolation, changes, idLike, mask, Redactor, translate } from './isolation.js'
 import { leaked } from './leaks.js'
+import { Offline } from './offline.js'
 import { mixIn, type Options } from './options.js'
 import { clip } from './requests.js'
 import {
@@ -127,6 +128,13 @@ export interface SuiteOptions extends Options {
   access?: (endpoint: Endpoint, actor: string) => Access
   /** One tenant attacking another's data. See Isolation */
   isolation?: Isolation
+  /**
+   * Stops requests to any host but loopback and allowHosts, and reports each as a failure. Default true. It
+   * can't see raw sockets or child processes
+   */
+  offline?: boolean
+  /** Hosts the code under test may reach, with offline on */
+  allowHosts?: readonly string[]
   /** Caps the whole suite. Each endpoint gets an even share of what's left */
   budgetMs?: number
   /** Keep going after a failure, up to 10 different ones per endpoint. Default true */
@@ -185,8 +193,28 @@ export async function suite(endpoints: readonly Endpoint[], options: SuiteOption
     context,
   }))
   if (!actors.length) throw new ZodzillaError('actors needs at least one actor')
+  const guard = options.offline === false ? undefined : await Offline.start(options.allowHosts)
+  try {
+    return await suiteWith(endpoints, options, { started, callSite, actors, guard })
+  } finally {
+    await guard?.stop()
+  }
+}
+
+async function suiteWith(
+  endpoints: readonly Endpoint[],
+  options: SuiteOptions,
+  {
+    started,
+    callSite,
+    actors,
+    guard,
+  }: { started: number; callSite: string[]; actors: ActorRef[]; guard: Offline | undefined },
+): Promise<SuiteReport> {
   const redactor = new Redactor()
-  const isolation = options.isolation && (await isolate(options.isolation, actors, redactor))
+  // The suite's own setup, like seeding, isn't what the guard is for
+  const outside = <T>(fn: () => T | Promise<T>) => (guard ? guard.outside(fn) : Promise.resolve(fn()))
+  const isolation = options.isolation && (await isolate(options.isolation, actors, redactor, outside))
   // A replay that names some of the endpoints runs just those
   const named = endpoints.filter((endpoint) => fromEnvironment(endpoint.name, {}).replay)
   const selected = named.length ? named : endpoints
@@ -197,7 +225,7 @@ export async function suite(endpoints: readonly Endpoint[], options: SuiteOption
       options.budgetMs === undefined
         ? undefined
         : Date.now() + (started + options.budgetMs - Date.now()) / (selected.length - i)
-    const { report, groups } = await checkEndpoint(endpoint, options, { actors, callSite, deadline, isolation })
+    const { report, groups } = await checkEndpoint(endpoint, options, { actors, callSite, deadline, isolation, guard })
     reports.push(report)
     if (groups.length) found.push({ endpoint, groups })
   }
@@ -211,6 +239,7 @@ interface Run {
   callSite: string[]
   deadline: number | undefined
   isolation: Isolated | undefined
+  guard: Offline | undefined
 }
 
 /** Isolation settings checked, with the victim's ids and secrets as of the last seed */
@@ -227,7 +256,12 @@ interface Isolated extends Isolation {
 const FOREIGN_SHARE = 0.25
 
 /** Checks isolation's actors, seeds, and reads the victim's ids and secrets */
-async function isolate(isolation: Isolation, actors: ActorRef[], redactor: Redactor): Promise<Isolated> {
+async function isolate(
+  isolation: Isolation,
+  actors: ActorRef[],
+  redactor: Redactor,
+  outside: <T>(fn: () => T | Promise<T>) => Promise<T>,
+): Promise<Isolated> {
   const names = actors.map((actor) => actor.name)
   for (const role of ['attacker', 'victim'] as const) {
     if (!names.includes(isolation[role])) {
@@ -238,15 +272,18 @@ async function isolate(isolation: Isolation, actors: ActorRef[], redactor: Redac
   }
   if (isolation.attacker === isolation.victim)
     throw new ZodzillaError('isolation needs an attacker and a victim who differ')
+  const { seed, foreignIds, secrets, snapshot } = isolation
   const isolated: Isolated = {
     ...isolation,
+    ...(seed ? { seed: () => outside(seed) } : {}),
+    snapshot: () => outside(snapshot),
     attackerRef: actors.find((actor) => actor.name === isolation.attacker)!,
     victimNow: { ids: [], secrets: [] },
     reseed: async () => {
-      await isolation.seed?.()
+      if (seed) await outside(seed)
       isolated.victimNow = {
-        ids: [...((await isolation.foreignIds?.()) ?? [])],
-        secrets: [...((await isolation.secrets?.()) ?? [])],
+        ids: [...((foreignIds && (await outside(foreignIds))) ?? [])],
+        secrets: [...((secrets && (await outside(secrets))) ?? [])],
       }
       redactor.add(isolated.victimNow.secrets)
       return isolated.victimNow
@@ -264,22 +301,26 @@ interface Called {
   text?: string
   /** The headers of a response the call returned */
   headers?: Record<string, string>
+  /** Hosts the call tried to reach, with offline on */
+  reached: string[]
 }
 
-async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef): Promise<Called> {
+async function callAs(endpoint: Endpoint, input: unknown, actor: ActorRef, guard?: Offline): Promise<Called> {
   let outcome: Outcome
+  guard?.take()
   try {
     outcome = { threw: false, value: await endpoint.call(input, actor) }
   } catch (error) {
     outcome = { threw: true, error }
   }
+  const reached = guard?.take() ?? []
   const classification = (endpoint.classify ?? classify)(outcome)
-  if (outcome.threw || !isResponse(outcome.value)) return { outcome, classification }
+  if (outcome.threw || !isResponse(outcome.value)) return { outcome, classification, reached }
   // Read from a copy, so a classifier or the caller can still read the response itself
   const response = outcome.value
   const text = await (typeof response.clone === 'function' ? response.clone() : response).text().catch(() => '')
   const headers = response.headers ? Object.fromEntries(response.headers) : {}
-  return { outcome, classification, text, headers }
+  return { outcome, classification, text, headers, reached }
 }
 
 /** What came back from a call, to look in for secrets */
@@ -311,7 +352,7 @@ const newCounts = (): OutcomeCounts => ({ success: 0, denied: 0, notFound: 0, in
 async function checkEndpoint(
   endpoint: Endpoint,
   options: SuiteOptions,
-  { actors, callSite, deadline, isolation }: Run,
+  { actors, callSite, deadline, isolation, guard }: Run,
 ): Promise<{ report: EndpointReport; groups: readonly Group[] }> {
   const { name } = endpoint
   const merged = { ...options, ...endpoint.options }
@@ -374,8 +415,16 @@ async function checkEndpoint(
     })
   }
 
-  /** Throws if a call on good input crashed, broke what access expects, or leaked */
+  /** Throws if a call tried to reach the network */
+  const stayedOffline = (called: Called, actor: ActorRef) => {
+    const [host] = called.reached
+    if (host !== undefined)
+      throw new Verdict(`${name} tried to reach ${host}${as(actor)}`, { kind: `offline: ${host}` })
+  }
+
+  /** Throws if a call on good input reached the network, crashed, broke what access expects, or leaked */
   const judge = (called: Called, actor: ActorRef, input: unknown) => {
+    stayedOffline(called, actor)
     const { kind } = called.classification
     const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
     if (kind === 'crash') {
@@ -411,7 +460,7 @@ async function checkEndpoint(
         goodExamples,
         async (value) => {
           for (const actor of shared) {
-            const called = await callAs(endpoint, value, actor)
+            const called = await callAs(endpoint, value, actor, guard)
             tallyOutcome(outcomes[actor.name]!, called.classification)
             judge(called, actor, value)
           }
@@ -442,8 +491,9 @@ async function checkEndpoint(
         badInputs,
         examples.filter((e) => !accepts(endpoint.input, e)).map((e) => describeInvalid(endpoint.input, e, [])),
         async (bad) => {
-          const called = await callAs(endpoint, bad.value, actor)
+          const called = await callAs(endpoint, bad.value, actor, guard)
           tallyOutcome(outcomes[actor.name]!, called.classification)
+          stayedOffline(called, actor)
           noLeaks(called, actor, bad.value)
           const c = called.classification
           if (c.kind === 'invalid' || c.kind === 'denied') return
@@ -470,7 +520,16 @@ async function checkEndpoint(
       attackerRan = await attack(
         endpoint,
         isolation!,
-        { making, goodExamples, shown, settings: { ...settings, deadline: passDeadline(1) }, found, outcomes, judge },
+        {
+          making,
+          goodExamples,
+          shown,
+          settings: { ...settings, deadline: passDeadline(1) },
+          found,
+          outcomes,
+          judge,
+          guard,
+        },
         deadline,
       )
       report.runs.attacker = { ran: attackerRan.runs, planned }
@@ -506,6 +565,7 @@ async function attack(
     found: Failures
     outcomes: Record<string, OutcomeCounts>
     judge: (called: Called, actor: ActorRef, input: unknown) => void
+    guard: Offline | undefined
   },
   deadline: number | undefined,
 ): Promise<Ran> {
@@ -520,7 +580,7 @@ async function attack(
     inputs,
     pass.goodExamples,
     async (value) => {
-      const called = await callAs(endpoint, value, attacker)
+      const called = await callAs(endpoint, value, attacker, pass.guard)
       tallyOutcome(pass.outcomes[attacker.name]!, called.classification)
       pass.judge(called, attacker, value)
     },
@@ -542,7 +602,7 @@ async function attack(
     async (value) => {
       if (isolation.seed) await isolation.reseed()
       const start = isolation.seed || previous === undefined ? await isolation.snapshot() : previous
-      await callAs(endpoint, now(value), attacker)
+      await callAs(endpoint, now(value), attacker, pass.guard)
       const end = (previous = await isolation.snapshot())
       const lines = changes(start, end)
       if (lines.length) {

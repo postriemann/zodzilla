@@ -437,6 +437,7 @@ Only `method`, `path`, and a schema for at least one of `body`, `query` and `par
 | `headers`                    | Headers to send with every request. A function is called for each request, with its `method`, `path` and `body`                                  |
 | `around`                     | Wraps every request. See [Wrapping each call](#wrapping-each-call)                                                                               |
 | `captureLogs`                | Hooks up a logger that writes to stdout itself. See [Logs from other loggers](#logs-from-other-loggers)                                          |
+| `offline`, `allowHosts`      | `offline: true` stops the handler reaching any host but loopback and `allowHosts`. See [Staying offline](#staying-offline)                       |
 | `auth`                       | The credentials the endpoint needs, also sent missing and broken. See [Endpoints behind auth](#endpoints-behind-auth)                            |
 | `examples`                   | Requests to send first, every time: bodies, or `{ params, query, body }` once a route has `params` or `query`. See [Fixing a bug](#fixing-a-bug) |
 | `replay`                     | Rerun just one earlier failure                                                                                                                   |
@@ -513,6 +514,7 @@ Each endpoint keeps going after a failure, up to 10 different ones, so you see t
 | `actors`, `access`                           | Who calls are made as, and what each may do. See [Actors and access](#actors-and-access)                                               |
 | `isolation`                                  | One tenant attacking another. See [Tenants and isolation](#tenants-and-isolation)                                                      |
 | `budgetMs`                                   | Caps the whole suite. Each endpoint gets an even share of the time that's left, so one that finishes early leaves its time to the rest |
+| `offline`, `allowHosts`                      | `offline: false` lets calls reach other hosts. `allowHosts` lists the ones that may. See [Staying offline](#staying-offline)           |
 | `collect`                                    | `false` stops each endpoint at its first failure. Default `true`                                                                       |
 | `numRuns`, `seed`, `maxShrinks`, `overrides` | As for `zz.check`, for every endpoint                                                                                                  |
 
@@ -585,6 +587,27 @@ That's the bug in the [tenants example](examples/tenants): adding a note finds t
 
 `seed` puts both tenants' data back as it was. zodzilla runs it before the suite, before each attacker pass, and before each call while it looks for the one that changed the victim's data, and reads `foreignIds` and `secrets` again each time, in case the ids change. Without it, zodzilla can still tell the attacker's calls changed something, but not always which one. `snapshot` should return the victim's data as the victim sees it, in a stable order.
 
+### Staying offline
+
+While a suite runs, `fetch`, `http.request`, `http.get`, `https.request` and `https.get` can only reach loopback: `localhost`, `127.0.0.1` and `::1`. A call that tries to reach anywhere else gets an error instead, the request never goes out, and the attempt is a failure:
+
+```
+CheckFailure: 1 of 1 endpoint failed
+
+orders.enrich tried to reach api.vendor.com
+
+  input            {"id":""}
+```
+
+That stops a suite of hundreds of made-up requests charging cards or sending email, and shows you which endpoints call out. Pass the hosts that are fine, like a test service, as `allowHosts: ['stripe.test']`, or turn it off with `offline: false`. `zz.check` and `zz.checkRoute` take `offline: true` and `allowHosts` too, with it off by default. Your own setup, like `seed` and `snapshot`, isn't held to it.
+
+It works by swapping those functions for ones that check the host, and putting them back afterwards. It can't stop:
+
+- raw sockets (`net`, `tls`, `dgram`), which is how database drivers connect, so your test database still works
+- child processes and worker threads
+- a client that kept its own copy of `fetch` or `http.request` from before the check started
+- requests made by other code at the same time in the same process, like a test running alongside, which it stops too
+
 ## Testing functions
 
 Not everything is an endpoint. `zz.check` does the same for any function that takes input you check with Zod:
@@ -600,6 +623,7 @@ Good input must not make it throw. Bad input must make it throw a `ZodError`, or
 | `input`                                                              | The Zod schema for the function's argument                                                                                                                                 |
 | `name`                                                               | What reports call the function, when you pass a wrapper around the one you're testing                                                                                      |
 | `around`                                                             | Wraps every call. See [Wrapping each call](#wrapping-each-call)                                                                                                            |
+| `offline`, `allowHosts`                                              | `offline: true` stops the function reaching any host but loopback and `allowHosts`. See [Staying offline](#staying-offline)                                                |
 | `output`                                                             | A schema for what it returns                                                                                                                                               |
 | `mustNotContain`                                                     | Text that must never come back, in what it returns or an error it throws. See [Catching data leaks](#catching-data-leaks-between-tenants)                                  |
 | `allowErrors`                                                        | Errors it may throw on good input, like `[NotFoundError]`, or a function that decides                                                                                      |

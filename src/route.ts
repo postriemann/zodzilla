@@ -3,6 +3,7 @@ import { safeParse } from 'zod/v4/core'
 import { type Schema, issueList, warnOnce, ZodzillaError } from './internal.js'
 import { acceptsAnything } from './invalid.js'
 import { type Sentinel, leakedFrom, showSentinel } from './leaks.js'
+import { Offline } from './offline.js'
 import type { Options } from './options.js'
 import { type Bad, type Sent, clip, parseJson, requestsFor } from './requests.js'
 import {
@@ -90,6 +91,13 @@ export interface RouteOptions<S extends Schema = Schema> extends Options {
    */
   captureLogs?: (record: (entry: unknown) => void) => () => void
   /**
+   * Stops requests to any host but loopback and allowHosts while the check runs, and fails on each. It can't
+   * see raw sockets or child processes. zz.serve's own requests are to loopback, so they go through
+   */
+  offline?: boolean
+  /** Hosts the handler may reach, with offline on */
+  allowHosts?: readonly string[]
+  /**
    * Requests to always try first, like the `always test it` line from an earlier failure: bodies, or once the
    * route has params or a query, objects like { params, query, body }
    */
@@ -132,6 +140,19 @@ export async function checkRoute<S extends Schema>(
   handler: FetchHandler,
   options: RouteOptions<S>,
 ): Promise<CheckStats> {
+  const guard = options.offline ? await Offline.start(options.allowHosts) : undefined
+  try {
+    return await checkRouteWith(handler, options, guard)
+  } finally {
+    await guard?.stop()
+  }
+}
+
+async function checkRouteWith<S extends Schema>(
+  handler: FetchHandler,
+  options: RouteOptions<S>,
+  guard: Offline | undefined,
+): Promise<CheckStats> {
   const { method, path, body: schema } = options
   if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     throw new ZodzillaError(`checkRoute needs GET, HEAD, POST, PUT, PATCH or DELETE, not ${method}`)
@@ -162,7 +183,15 @@ export async function checkRoute<S extends Schema>(
   // A route that takes only a body talks about bodies, as it always has
   const noun = requests.bodyOnly ? 'body' : 'request'
 
-  const send = sender(handler, options)
+  const sendAny = sender(handler, options)
+  // With offline on, a request that made the handler reach for the network fails, whatever else happened
+  const send = async (sent: Sent, credentials?: Record<string, string>) => {
+    guard?.take()
+    const reply = await sendAny(sent, credentials)
+    const [host] = guard?.take() ?? []
+    if (host !== undefined) throw new Verdict(`${subject} tried to reach ${host}`, { kind: `offline: ${host}` })
+    return reply
+  }
 
   const replyNotes = (reply: { status: number; text: string }): Note[] => [
     ['status', String(reply.status)],

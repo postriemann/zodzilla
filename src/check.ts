@@ -4,6 +4,7 @@ import { $ZodError, safeParse } from 'zod/v4/core'
 import { type Schema, accepts, issueList, warnOnce, ZodzillaError } from './internal.js'
 import { type InvalidInput, acceptsAnything, describeInvalid, invalid } from './invalid.js'
 import { type Sentinel, leaked, showSentinel } from './leaks.js'
+import { Offline } from './offline.js'
 import type { Options } from './options.js'
 import {
   type CheckStats,
@@ -54,6 +55,13 @@ interface SharedOptions<S extends Schema> extends Options {
    * none do, since then the check only tested fn turning input away
    */
   minSuccesses?: number
+  /**
+   * Stops requests to any host but loopback and allowHosts while the check runs, and fails on each. It can't
+   * see raw sockets or child processes
+   */
+  offline?: boolean
+  /** Hosts fn may reach, with offline on */
+  allowHosts?: readonly string[]
   /** Inputs to always try first, like the `always test it` line from an earlier failure. Each goes to the pass it fits */
   examples?: unknown[]
   /** Rerun just one earlier failure, using the `rerun just this` line from its report */
@@ -135,6 +143,20 @@ async function checkAs(
   fn: (input: never) => unknown,
   options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
 ): Promise<CheckStats> {
+  const guard = options.offline ? await Offline.start(options.allowHosts) : undefined
+  try {
+    return await checkWith(kind, fn, options, guard)
+  } finally {
+    await guard?.stop()
+  }
+}
+
+async function checkWith(
+  kind: Kind,
+  fn: (input: never) => unknown,
+  options: CheckOptions<Schema> | CheckParsedOptions<Schema>,
+  guard: Offline | undefined,
+): Promise<CheckStats> {
   const subject = subjectOf(fn, options.name)
   const settings: Settings = {
     subject,
@@ -154,6 +176,14 @@ async function checkAs(
         "can't tell good input from bad: it skips the bad-input pass, and good inputs may look nothing like " +
         'real ones. If the schema wraps a stricter one, point zodzilla at that instead.',
     )
+  }
+  // With offline on, a call that tried to reach the network fails, whatever else it did
+  const call = async (value: unknown) => {
+    guard?.take()
+    const outcome = await run(fn, value, options.around)
+    const [host] = guard?.take() ?? []
+    if (host !== undefined) throw new Verdict(`${subject} tried to reach ${host}`, { kind: `offline: ${host}` })
+    return outcome
   }
   const raw = options.given !== 'parsed'
   const examples = options.examples ?? []
@@ -185,7 +215,7 @@ async function checkAs(
     raw ? examples.filter((e) => accepts(schema, e)) : examples,
     async (value) => {
       stats.valid.runs++
-      const outcome = await run(fn, value, options.around)
+      const outcome = await call(value)
       if (outcome.threw) {
         if (!allowed(options.allowErrors, outcome.error)) {
           throw new Verdict(`${subject} threw on valid input`, { thrown: outcome.error })
@@ -240,7 +270,7 @@ async function checkAs(
     examples.filter((e) => !accepts(schema, e)).map((e) => describeInvalid(schema, e, [])),
     async (bad) => {
       stats.invalid.runs++
-      const outcome = await run(fn, bad.value, options.around)
+      const outcome = await call(bad.value)
       if (rejected(outcome, bad)) {
         noLeaks(outcome, bad.value)
         return tally(stats.invalid.rejected, outcome.threw ? errorName(outcome.error) : 'returned a value')
