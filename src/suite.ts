@@ -298,16 +298,7 @@ async function suiteWith(
   const named = endpoints.filter((endpoint) => fromEnvironment(endpoint.name, {}).replay)
   const selected = named.length ? named : endpoints
   const flows = new Map(endpoints.map((endpoint) => [endpoint, linksOf(endpoint)]))
-  // Worth running when something makes a kind of id without needing one, like orders.create or a list, and
-  // something else takes that kind
-  const linked = [...flows].some(([maker, made]) =>
-    Object.keys(made.produces).some(
-      (kind) =>
-        !Object.values(made.consumes).includes(kind) &&
-        [...flows].some(([taker, takes]) => taker !== maker && Object.values(takes.consumes).includes(kind)),
-    ),
-  )
-  const withSequences = options.sequences !== false && linked
+  const withSequences = options.sequences !== false && linked(flows)
   // Runs of calls get as much time as the endpoints do on their own
   const shares = selected.length * (withSequences ? 2 : 1)
   const share = (done: number) =>
@@ -384,24 +375,38 @@ async function suiteWith(
   return report
 }
 
+/**
+ * Whether runs of calls are worth making: something makes a kind of id without needing one, like orders.create
+ * or a list, and something else takes that kind
+ */
+export function linked(flows: ReadonlyMap<Endpoint, Links>): boolean {
+  return [...flows].some(([maker, made]) =>
+    Object.keys(made.produces).some(
+      (kind) =>
+        !Object.values(made.consumes).includes(kind) &&
+        [...flows].some(([taker, takes]) => taker !== maker && Object.values(takes.consumes).includes(kind)),
+    ),
+  )
+}
+
 /** What reports call a suite's runs of calls */
 const SEQUENCES = 'sequences'
 
 /** Good calls, and how many stopped at "not found" */
-interface Tally {
+export interface Tally {
   calls: number
   notFound: number
 }
 
 /** The share of good calls past "not found", to three places, if there were any */
-const ratio = (tally: Tally | undefined) =>
+export const ratio = (tally: Tally | undefined) =>
   tally?.calls ? Math.round((1 - tally.notFound / tally.calls) * 1000) / 1000 : undefined
 
 const defined = <K extends string>(key: K, value: number | undefined) =>
   (value === undefined ? {} : { [key]: value }) as Partial<Record<K, number>>
 
 /** A problem found in one or more endpoints: the same kind of failure, and for an error, the same error */
-interface Merged {
+export interface Merged {
   kind: string
   error: ErrorIdentity | undefined
   actor: string | undefined
@@ -413,7 +418,10 @@ interface Merged {
 }
 
 /** Each endpoint's groups, merged across endpoints, with secrets masked everywhere a test runner might print */
-function mergeGroups(found: { endpoint: { name: string }; groups: readonly Group[] }[], redactor: Redactor): Merged[] {
+export function mergeGroups(
+  found: { endpoint: { name: string }; groups: readonly Group[] }[],
+  redactor: Redactor,
+): Merged[] {
   const clean = (failure: CheckFailure) => {
     const copy = new CheckFailure(
       redactor.text(failure.message),
@@ -484,7 +492,7 @@ function jsonable(value: unknown): unknown {
 const listed = (names: string[]) =>
   names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 
-interface Run {
+export interface Run {
   actors: ActorRef[]
   callSite: string[]
   deadline: number | undefined
@@ -620,7 +628,7 @@ export const newCounts = (): OutcomeCounts => ({
  * Good inputs for an endpoint, kept to those that still fit its schema once they reach it, if it says how
  * they travel
  */
-function goodFor(endpoint: Endpoint, arb: fc.Arbitrary<unknown>, budget: number): fc.Arbitrary<unknown> {
+export function goodFor(endpoint: Endpoint, arb: fc.Arbitrary<unknown>, budget: number): fc.Arbitrary<unknown> {
   const { received } = endpoint
   if (!received) return arb
   return budgetedFilter(
@@ -999,7 +1007,7 @@ async function attack(
 }
 
 /** One CheckFailure for everything a suite found, a section for each problem, with what ran short or was skipped */
-function suiteFailure(
+export function suiteFailure(
   merged: Merged[],
   total: number,
   reports: EndpointReport[],
@@ -1067,7 +1075,7 @@ const stepsOf = (run: FlowRun, maxSteps: number) => run.groups.flat().slice(0, m
  * attacker's, and the attacker's runs get a pass of their own between snapshots of the victim's data, as its
  * single calls do
  */
-async function checkSequences(
+export async function checkSequences(
   endpoints: readonly Endpoint[],
   flows: Map<Endpoint, Links>,
   options: SuiteOptions,
@@ -1254,7 +1262,9 @@ async function checkSequences(
     // A few groups of calls, then a chain that ends in this endpoint
     const runs: fc.Arbitrary<FlowRun> = fc.record({
       actor: fc.nat(),
-      groups: fc.tuple(new ArrayOf(group, 0, maxGroups - 1), chain(index)).map(([before, last]) => [...before, last]),
+      groups: fc
+        .tuple(new ArrayOf(group, 0, maxGroups - 1, true), chain(index))
+        .map(([before, last]) => [...before, last]),
     })
     try {
       if (players.length) {

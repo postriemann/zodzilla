@@ -33,6 +33,11 @@ export class ArrayOf<T> extends fc.Arbitrary<T[]> {
     private readonly element: fc.Arbitrary<T>,
     private readonly minLength: number,
     private readonly maxLength: number | undefined,
+    /**
+     * Try taking items out again once items stop simplifying. For runs of calls, where an item can only come out
+     * once later ones no longer depend on it, like a call that made an id another call picked
+     */
+    private readonly revisit = false,
   ) {
     super()
     const generated = maxGeneratedLength(minLength, maxLength)
@@ -77,9 +82,10 @@ export class ArrayOf<T> extends fc.Arbitrary<T[]> {
     const at =
       context instanceof Shrinking ? context : new Shrinking(value.map((item) => new fc.Value(item, undefined)))
     const { items, stage, start } = at as Shrinking<T>
-    if (stage === 'apart') return this.apart(items, start)
+    const again = () => (this.revisit ? this.removals(items) : fc.Stream.nil<fc.Value<T[]>>())
+    if (stage === 'apart') return this.apart(items, start).join(again())
     const together = this.together(items).join(this.apart(items, 0))
-    return stage === 'remove' ? this.removals(items).join(together) : together
+    return stage === 'remove' ? this.removals(items).join(together) : together.join(again())
   }
 
   /** The array with a half taken out, then each quarter, and so on down to each single item */
@@ -160,7 +166,7 @@ export class MadeArray<T> extends ArrayOf<T> {
     minLength: number,
     private readonly items: (mrng: fc.Random, biasFactor: number | undefined) => fc.Value<T>[],
   ) {
-    super(element, minLength, undefined)
+    super(element, minLength, undefined, true)
   }
 
   override generate(mrng: fc.Random, biasFactor: number | undefined): fc.Value<T[]> {

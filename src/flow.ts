@@ -935,8 +935,10 @@ class Plans extends fc.Arbitrary<FlowPlan> {
             plan.steps.map((s) => s.step - 1),
             plan.steps.map((s) => new fc.Value(s.input, undefined)),
           )
+    // Once fields stop simplifying, a step may come out that couldn't before, like one that made an id a later
+    // step drew from the pool, now that the draw has simplified to another step's
     const fields = this.fields(at)
-    return at.stage === 'remove' ? this.removals(at).join(fields) : fields
+    return at.stage === 'remove' ? this.removals(at).join(fields) : fields.join(this.removals(at))
   }
 
   /** The plan without each step and the steps that depend on it, latest first */

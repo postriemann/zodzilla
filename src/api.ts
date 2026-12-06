@@ -47,6 +47,7 @@ export { idLike, type Isolation } from './isolation.js'
 export { OfflineError } from './offline.js'
 export { idsOf, type Links } from './links.js'
 export { type IdPoolOptions, isId } from './pool.js'
+export { type ChainReach, checkChains, type ChainsOptions, type ChainsReport } from './chains.js'
 export {
   checkFlow,
   endpoint,
