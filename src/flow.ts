@@ -33,6 +33,7 @@ import {
   tallyOutcome,
 } from './suite.js'
 import { locate, setAt } from './sequence.js'
+import { type InvalidInput, invalid } from './invalid.js'
 import { valid } from './valid.js'
 
 /** How a step's call must classify. 'any', the default, checks only that it doesn't crash */
@@ -364,7 +365,8 @@ function inputsFor(
   label: string,
   options: Options,
   pool: Pool | undefined,
-): fc.Arbitrary<unknown> {
+  withBad: boolean,
+): fc.Arbitrary<StepInput> {
   const { endpoint, template, gens } = step
   const merged = { ...options, ...endpoint.options }
   let base: fc.Arbitrary<unknown>
@@ -378,18 +380,73 @@ function inputsFor(
   const standIn = (_: RefTarget, there: unknown) => there
   let last: unknown
   const resource = resourceOf(endpoint.name)
+  const bad = withBad ? badFor(endpoint, merged) : undefined
   return budgetedFilter(
-    fc.tuple(base, fc.tuple(...gens.map((g) => g.arbitrary)), pool ? PICKS : fc.constant([])),
+    fc.tuple(
+      base,
+      fc.tuple(...gens.map((g) => g.arbitrary)),
+      pool ? PICKS : fc.constant([]),
+      bad ?? fc.constant(undefined),
+    ),
     ([made, generated]) => fits(endpoint, (last = fill(template, made, generated, standIn))),
     budget,
     () =>
       `${flowName}: Couldn't make input for ${label} that fits its schema with the fields the flow fixes: ${budget} in a row ` +
       `didn't, like ${clip(fc.stringify(last))} (${misfit(endpoint, last)}). Change the fields it gives, or ` +
       'generate them with zz.gen',
-  ).map(([made, generated, picks]) => {
-    const input = fill(template, made, generated, asPlanRef)
-    return pool ? markPooled(endpoint.input, template, made, input, picks, resource, pool) : input
+  ).map(([made, generated, picks, broken]): StepInput => {
+    const filled = fill(template, made, generated, asPlanRef)
+    const input = pool ? markPooled(endpoint.input, template, made, filled, picks, resource, pool) : filled
+    return broken ? { input, bad: withRefs(template, broken) } : { input }
   })
+}
+
+/** A step's input, and with invalidAt, the bad input it gets too */
+interface StepInput {
+  input: unknown
+  bad?: BadInput
+}
+
+/** Bad input for a step: input that breaks one of its schema's rules, at `path` */
+export interface BadInput {
+  input: unknown
+  path: (string | number)[]
+}
+
+/** Bad input for an endpoint, if its schema turns anything away */
+function badFor(endpoint: Endpoint, options: Options): fc.Arbitrary<InvalidInput> | undefined {
+  try {
+    return invalid(endpoint.input, options)
+  } catch (error) {
+    if (error instanceof ZodzillaError) return undefined
+    throw error
+  }
+}
+
+/**
+ * Bad input with the flow's references in it, wherever they don't touch the broken rule, so the call has real
+ * state behind it, like a document that exists, and gets past the lookup to the code that should check the rest
+ */
+function withRefs(template: Template, broken: InvalidInput): BadInput {
+  const path = broken.path.filter((key): key is string | number => typeof key !== 'symbol')
+  let input = broken.value
+  for (const [at, ref] of refPaths(template)) {
+    const overlaps = at.every((key, i) => i >= path.length || path[i] === key) || path.every((key, i) => at[i] === key)
+    if (!overlaps && isPlainObject(input)) input = setAt(input, at, asPlanRef(ref))
+  }
+  return { input, path }
+}
+
+/** Where a template puts each of its references */
+function refPaths(template: Template, at: (string | number)[] = []): [(string | number)[], RefTarget][] {
+  switch (template.kind) {
+    case 'ref':
+      return [[at, template.ref]]
+    case 'object':
+      return template.fields.flatMap(([key, field]) => refPaths(field, [...at, key]))
+    default:
+      return []
+  }
 }
 
 // Choices for the fields that may take an id from the pool, one each, in turn
@@ -467,6 +524,8 @@ export interface PlannedStep {
   expect: Expectation
   /** What to send, with references to earlier steps' output written as { $ref: { step, path } } */
   input: unknown
+  /** With invalidAt, bad input to send first, which must be turned away */
+  bad?: BadInput
 }
 
 /** What happened at one step of a plan */
@@ -487,6 +546,19 @@ export interface StepRecord {
   ms?: number
   /** Fields that took an id from the pool, and the step it came from */
   pooled?: { path: (string | number)[]; step: number }[]
+  /** With invalidAt, what the bad input sent before the step's own did, or why it wasn't sent */
+  bad?: BadRecord
+}
+
+export interface BadRecord {
+  input?: unknown
+  /** Where the input breaks its schema's rules */
+  path: (string | number)[]
+  skipped?: string
+  outcome?: Outcome
+  classification?: Classification
+  output?: unknown
+  ms?: number
 }
 
 /** What an executor made of a step: a call, or a reason not to make one */
@@ -497,11 +569,11 @@ type Execution =
 /** Runs a plan's steps in order, filling in references from earlier records, with `after` told of each */
 async function play(
   plan: FlowPlan,
-  execute: (step: PlannedStep, input: unknown) => Promise<Execution>,
+  execute: (step: PlannedStep, input: unknown, which: 'good' | 'bad') => Promise<Execution>,
   after?: (
     record: StepRecord,
     records: readonly StepRecord[],
-    called: Called | undefined,
+    called: { good?: Called | undefined; bad?: Called | undefined },
     plan: FlowPlan,
   ) => void | Promise<void>,
   {
@@ -522,15 +594,34 @@ async function play(
       resolved = resolve(planned.input, byStep, [], share)
     }
     let record: StepRecord
-    let called: Called | undefined
+    const called: { good?: Called | undefined; bad?: Called | undefined } = {}
     if (!resolved.ok) {
       record = { step, endpoint, as, expect, skipped: resolved.reason }
     } else {
-      const done = await execute(planned, resolved.value)
+      // Bad input goes first, with the state the step's ancestors left, and none of its own
+      let bad: BadRecord | undefined
+      if (planned.bad) {
+        const { path } = planned.bad
+        const broken = resolve(planned.bad.input, byStep, [], share)
+        if (!broken.ok) {
+          bad = { path, skipped: broken.reason }
+        } else if (fitsStep?.(planned, broken.value)) {
+          bad = { path, input: broken.value, skipped: 'it fits the schema once references were filled in' }
+        } else {
+          const sent = await execute(planned, broken.value, 'bad')
+          if (typeof sent === 'string') bad = { path, input: broken.value, skipped: sent }
+          else {
+            called.bad = sent.called
+            const { outcome, classification, output, ms } = sent
+            bad = { path, input: broken.value, outcome, classification, output, ms }
+          }
+        }
+      }
+      const done = await execute(planned, resolved.value, 'good')
       if (typeof done === 'string') {
         record = { step, endpoint, as, expect, input: resolved.value, skipped: done }
       } else {
-        called = done.called
+        called.good = done.called
         const { outcome, classification, output, ms } = done
         record = { step, endpoint, as, expect, input: resolved.value, outcome, classification, output, ms }
         if (resolved.pooled.length) record.pooled = resolved.pooled
@@ -538,6 +629,7 @@ async function play(
           for (const id of idsIn(output, resourceOf(endpoint), isIdValue, kindOfKey)) pool.push({ ...id, step })
         }
       }
+      if (bad) record.bad = bad
     }
     records.push(record)
     byStep.set(step, record)
@@ -621,7 +713,7 @@ const pathText = (path: readonly (string | number)[]) =>
  */
 export async function runPlan(
   plan: FlowPlan,
-  execute: (step: PlannedStep, input: unknown) => Outcome | Promise<Outcome>,
+  execute: (step: PlannedStep, input: unknown, which: 'good' | 'bad') => Outcome | Promise<Outcome>,
   {
     classify = byDefault,
     isId: isIdValue = isId,
@@ -634,9 +726,9 @@ export async function runPlan(
   checkPlan(plan, 'runPlan')
   return play(
     plan,
-    async (step, input) => {
+    async (step, input, which) => {
       const started = performance.now()
-      const outcome = await execute(step, input)
+      const outcome = await execute(step, input, which)
       const ms = performance.now() - started
       return { outcome, classification: classify(outcome, step), output: await readOutput(outcome), ms }
     },
@@ -768,6 +860,11 @@ export interface FlowOptions extends Options {
    * 4 times in 5, when there is one, or else a guess `share` of the time. Default on; false turns it off
    */
   idPool?: boolean | IdPoolOptions
+  /**
+   * Also send bad input to the last step, or to each step, once its ancestors have run, before its own input.
+   * It must be turned away, as invalid or denied, even with real state behind it
+   */
+  invalidAt?: 'last' | 'each'
 }
 
 /** What a flow's steps did, across its runs */
@@ -789,6 +886,8 @@ export interface StepStats {
   skipped: number
   /** Why, each reason once */
   skippedBecause: string[]
+  /** With invalidAt, how the bad input it got classified */
+  badInput?: OutcomeCounts
 }
 
 // Enough reasons to see what's going on, without listing one for every run
@@ -832,8 +931,20 @@ export function planFlow(flow: Flow, options: FlowOptions = {}): fc.Arbitrary<Fl
 function plansFor(flow: Flow, options: FlowOptions, actors: readonly ActorRef[]): fc.Arbitrary<FlowPlan> {
   const as = actorNames(flow, actors)
   const pool = poolFrom(options.idPool)
+  const { invalidAt } = options
+  if (invalidAt !== undefined && invalidAt !== 'last' && invalidAt !== 'each') {
+    throw new ZodzillaError(`invalidAt should be 'last' or 'each', not ${JSON.stringify(invalidAt)}`)
+  }
+  const last = flow.steps.length - 1
   const inputs = flow.steps.map((step, i) =>
-    inputsFor(flow.name, step, `step ${i + 1} (${step.endpoint.name})`, options, pool),
+    inputsFor(
+      flow.name,
+      step,
+      `step ${i + 1} (${step.endpoint.name})`,
+      options,
+      pool,
+      invalidAt === 'each' || (invalidAt === 'last' && i === last),
+    ),
   )
   return new Plans(flow, as, inputs, pool)
 }
@@ -887,7 +998,7 @@ class Plans extends fc.Arbitrary<FlowPlan> {
   constructor(
     private readonly flow: Flow,
     private readonly as: readonly string[],
-    private readonly inputs: readonly fc.Arbitrary<unknown>[],
+    private readonly inputs: readonly fc.Arbitrary<StepInput>[],
     private readonly pool: Pool | undefined,
   ) {
     super()
@@ -915,7 +1026,7 @@ class Plans extends fc.Arbitrary<FlowPlan> {
         endpoint: this.flow.steps[i]!.endpoint.name,
         as: this.as[i]!,
         expect: this.flow.steps[i]!.expect,
-        input: at.inputs[n]!.value_,
+        ...(at.inputs[n]!.value_ as StepInput),
       })),
     }
     return new fc.Value(plan, at)
@@ -933,7 +1044,9 @@ class Plans extends fc.Arbitrary<FlowPlan> {
         ? context
         : new Shrinking(
             plan.steps.map((s) => s.step - 1),
-            plan.steps.map((s) => new fc.Value(s.input, undefined)),
+            plan.steps.map(
+              (s) => new fc.Value<StepInput>(s.bad ? { input: s.input, bad: s.bad } : { input: s.input }, undefined),
+            ),
           )
     // Once fields stop simplifying, a step may come out that couldn't before, like one that made an id a later
     // step drew from the pool, now that the draw has simplified to another step's
@@ -965,7 +1078,7 @@ class Plans extends fc.Arbitrary<FlowPlan> {
       const input = inputs[n]!
       if (input.context === undefined && !arb.canShrinkWithoutContext(input.value_)) return fc.Stream.nil()
       return arb
-        .shrink(input.value_, input.context)
+        .shrink(input.value_ as StepInput, input.context)
         .map((simpler) =>
           this.made(new Shrinking(kept, [...inputs.slice(0, n), simpler, ...inputs.slice(n + 1)], 'fields', n)),
         )
@@ -1070,6 +1183,9 @@ async function checkWith(
     outcomes: newCounts(),
     skipped: 0,
     skippedBecause: [],
+    ...(options.invalidAt === 'each' || (options.invalidAt === 'last' && i === flow.steps.length - 1)
+      ? { badInput: newCounts() }
+      : {}),
   }))
   const byName = new Map(actors.map((actor) => [actor.name, actor]))
   const pool = poolFrom(options.idPool)
@@ -1078,9 +1194,9 @@ async function checkWith(
   const label = (record: StepRecord) =>
     `step ${record.step} (${record.endpoint}${actors.length > 1 ? ` as ${record.as}` : ''})`
 
-  const execute = async (planned: PlannedStep, input: unknown): Promise<Execution> => {
+  const execute = async (planned: PlannedStep, input: unknown, which: 'good' | 'bad'): Promise<Execution> => {
     const { endpoint } = flow.steps[planned.step - 1]!
-    const wrong = misfit(endpoint, input)
+    const wrong = which === 'good' ? misfit(endpoint, input) : undefined
     if (wrong !== undefined) return `its input didn't fit its schema once references were filled in: ${wrong}`
     const started = performance.now()
     const called = await callAs(endpoint, input, byName.get(planned.as)!, guard)
@@ -1089,22 +1205,10 @@ async function checkWith(
   }
 
   /** Counts what a step did, and throws if it failed */
-  const judge = (record: StepRecord, records: readonly StepRecord[], called: Called | undefined, plan: FlowPlan) => {
-    const counts = stats[record.step - 1]!
-    if (record.skipped !== undefined || !called) {
-      counts.skipped++
-      if (counts.skippedBecause.length < MAX_REASONS && !counts.skippedBecause.includes(record.skipped!)) {
-        counts.skippedBecause.push(record.skipped!)
-      }
-      return
-    }
-    const classification = record.classification!
-    tallyOutcome(counts.outcomes, classification)
-    const verdict = failed(record, classification, called)
-    if (!verdict) return
-    const missed = verdict.kind.endsWith(`expected ${record.expect}`)
+  /** Throws a failure at `record`'s step, with the trace up to it, unless it's like one already found */
+  const fail = (verdict: Verdict, record: StepRecord, records: readonly StepRecord[], plan: FlowPlan, at: Failed) => {
     const full = new Verdict(
-      [verdict.message, '', ...trace(flow, plan, records, record, missed, actors.length > 1)].join('\n'),
+      [verdict.message, '', ...trace(flow, plan, records, record, at, actors.length > 1)].join('\n'),
       {
         thrown: verdict.thrown,
         thrownBy: `Thrown by ${record.endpoint}`,
@@ -1116,6 +1220,56 @@ async function checkWith(
     )
     // A failure already reported doesn't end the run, so the steps after it still get checked
     if (!found.counts('flow', full)) throw full
+  }
+
+  const judge = (
+    record: StepRecord,
+    records: readonly StepRecord[],
+    called: { good?: Called | undefined; bad?: Called | undefined },
+    plan: FlowPlan,
+  ) => {
+    const counts = stats[record.step - 1]!
+    const { bad } = record
+    if (bad?.classification && called.bad) {
+      if (counts.badInput) tallyOutcome(counts.badInput, bad.classification)
+      const verdict = turnedAway(record, bad.classification, called.bad)
+      if (verdict) fail(verdict, record, records, plan, 'bad')
+    }
+    if (record.skipped !== undefined || !called.good) {
+      counts.skipped++
+      if (counts.skippedBecause.length < MAX_REASONS && !counts.skippedBecause.includes(record.skipped!)) {
+        counts.skippedBecause.push(record.skipped!)
+      }
+      return
+    }
+    const classification = record.classification!
+    tallyOutcome(counts.outcomes, classification)
+    const verdict = failed(record, classification, called.good)
+    if (verdict)
+      fail(verdict, record, records, plan, verdict.kind.endsWith(`expected ${record.expect}`) ? 'expect' : 'good')
+  }
+
+  /** A failure if bad input wasn't turned away, as invalid or denied */
+  const turnedAway = (record: StepRecord, classification: Classification, called: Called): Verdict | undefined => {
+    const headline = `${flow.name} ${label(record)}`
+    const [host] = called.reached
+    if (host !== undefined) {
+      return new Verdict(`${headline} tried to reach ${host}, on bad input`, { kind: `step ${record.step}: offline` })
+    }
+    const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
+    const { kind } = classification
+    if (kind === 'invalid' || kind === 'denied') return undefined
+    if (kind === 'crash') {
+      return new Verdict(`${headline} crashed on bad input`, {
+        ...thrown,
+        kind: `step ${record.step}: bad input crash`,
+      })
+    }
+    const did = kind === 'refused' ? `was refused (${classification.code})` : DID[kind]
+    return new Verdict(`${headline} took bad input, and ${did}`, {
+      ...thrown,
+      kind: `step ${record.step}: bad input ${kind}`,
+    })
   }
 
   const failed = (record: StepRecord, classification: Classification, called: Called): Verdict | undefined => {
@@ -1158,12 +1312,15 @@ async function checkWith(
  * The plan's steps as a numbered trace: each one's actor, what it sent and which fields of that were made up,
  * then how it classified and what it gave back. The failing step is marked, and skipped steps say why
  */
+/** What failed at a step: its call, its call's expectation, or the bad input it got */
+type Failed = 'good' | 'expect' | 'bad'
+
 function trace(
   flow: Flow,
   plan: FlowPlan,
   records: readonly StepRecord[],
   failing: StepRecord,
-  missed: boolean,
+  failed: Failed,
   withActors: boolean,
 ): string[] {
   const labels = plan.steps.map((step) => `${step.step}. ${step.endpoint}`)
@@ -1178,7 +1335,6 @@ function trace(
       `${record === failing ? '✗' : ' '} ${labels[i]!.padEnd(labelWidth)}  ` +
       (withActors ? `${actors[i]!.padEnd(actorWidth)}  ` : '')
     if (!record) return [`${head}not run`]
-    if (record.skipped !== undefined) return [`${head}skipped: ${record.skipped}`]
     const pooled = (record.pooled ?? []).map(({ path, step: from }) => [pathText(path), from] as const)
     const made = madeUp(flow.steps[step.step - 1]!.template, record.input).filter(
       (path) => !pooled.some(([taken]) => taken === path),
@@ -1188,11 +1344,27 @@ function trace(
       ...(listed.length ? [`made up: ${listed.join(', ')}`] : []),
       ...pooled.map(([path, from]) => `${path} from step ${from}`),
     ]
-    return [
-      `${head}${short(fc.stringify(record.input))}${notes.map((note) => `   ${note}`).join('')}`,
-      `${indent}${describeClass(record.classification!)}  ${gotBack(record)}` +
-        (record === failing && missed ? `, expected ${record.expect}` : ''),
-    ]
+    const { bad } = record
+    // Bad input went first, so it comes first
+    const before = bad
+      ? [
+          `${head}bad input: ${short(fc.stringify(bad.input))}   breaks ${pathText(bad.path) || 'the input'}`,
+          bad.skipped !== undefined
+            ? `${indent}not sent: ${bad.skipped}`
+            : `${indent}${describeClass(bad.classification!)}  ${gotBack(bad)}` +
+              (record === failing && failed === 'bad' ? ', expected invalid or denied' : ''),
+        ]
+      : []
+    const own = (
+      record.skipped !== undefined
+        ? [`skipped: ${record.skipped}`]
+        : [
+            `${short(fc.stringify(record.input))}${notes.map((note) => `   ${note}`).join('')}`,
+            `${describeClass(record.classification!)}  ${gotBack(record)}` +
+              (record === failing && failed === 'expect' ? `, expected ${record.expect}` : ''),
+          ]
+    ).map((line, n) => `${n === 0 && !bad ? head : indent}${line}`)
+    return [...before, ...own]
   })
 }
 
@@ -1203,7 +1375,7 @@ const MAX_MADE_UP = 6
 const short = (text: string) => (text.length > MAX_TRACE_TEXT ? `${text.slice(0, MAX_TRACE_TEXT)}…` : text)
 
 /** What a step gave back, for a trace: what it returned, a response's body or status, or what it threw */
-function gotBack({ outcome, output }: StepRecord): string {
+function gotBack({ outcome, output }: { outcome?: Outcome | undefined; output?: unknown }): string {
   if (!outcome) return ''
   if (outcome.threw) {
     const { error } = outcome

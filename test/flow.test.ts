@@ -501,3 +501,75 @@ describe('reports', () => {
     expect(firstFrame(error)).toContain(`flow.test.ts:${lineOf("throw Object.assign(new Error('Forbidden'")}:`)
   })
 })
+
+const Upload = z.object({ title: z.string().min(1).max(40) })
+const Rename = z.object({ documentId: z.uuid(), title: z.string().min(1).max(40) })
+
+/** Documents to upload and rename. Unless strict, renaming trusts its input once the document exists */
+function renaming({ strict = false } = {}) {
+  const documents = new Map<string, { title: string }>()
+  const received: unknown[] = []
+  const upload = zz.endpoint('documents.upload', Upload, (input) => {
+    const id = crypto.randomUUID()
+    documents.set(id, { title: Upload.parse(input).title })
+    return { id }
+  })
+  const rename = zz.endpoint('documents.rename', Rename, (input) => {
+    received.push(input)
+    if (strict) Rename.parse(input)
+    const { documentId, title } = (input ?? {}) as { documentId?: string; title?: unknown }
+    if (typeof documentId !== 'string') throw new HttpError(404)
+    const document = documents.get(documentId)
+    if (!document) throw new HttpError(404)
+    document.title = String(title)
+    return { id: documentId, title: document.title }
+  })
+  const flow = zz.flow('rename', ({ step }) => {
+    const doc = step(upload, {})
+    step(rename, { documentId: doc.id })
+  })
+  return { flow, received, documents }
+}
+
+describe('bad input mid-flow', () => {
+  test("with invalidAt: 'last', the last step also gets bad input once what it needs exists, and must turn it away", async () => {
+    const error = await failure(zz.checkFlow(renaming().flow, { invalidAt: 'last' }))
+    expect(error.message).toMatch(
+      /^rename step 2 \(documents\.rename\) took bad input, and (succeeded|came back not found)\n/,
+    )
+    expect(error.message).toMatch(/\n✗ 2\. documents\.rename +bad input: .+ +breaks .+\n/)
+  })
+
+  test('bad input keeps the references to earlier steps, so it reaches the code behind the lookup', async () => {
+    const { flow, received, documents } = renaming({ strict: true })
+    const stats = await zz.checkFlow(flow, { invalidAt: 'last', numRuns: 40 })
+    const bad = received.filter((input) => !Rename.safeParse(input).success)
+    expect(bad).toHaveLength(40)
+    // Most bad inputs break the title, and keep the id of the document step 1 uploaded
+    const kept = bad.filter((input) => documents.has((input as { documentId?: string } | null)?.documentId ?? ''))
+    expect(kept.length).toBeGreaterThan(10)
+    expect(stats.steps[1]!.badInput!.invalid).toBe(40)
+    expect(stats.steps[0]!.badInput).toBeUndefined()
+  })
+
+  test("with invalidAt: 'each', every step gets bad input", async () => {
+    const stats = await zz.checkFlow(renaming({ strict: true }).flow, { invalidAt: 'each', numRuns: 20 })
+    expect(stats.steps.map((step) => step.badInput?.invalid)).toEqual([20, 20])
+  })
+
+  test('the plan carries each bad input, with references in it, and where it breaks the rules', () => {
+    const [plan] = fc.sample(zz.planFlow(renaming().flow, { invalidAt: 'last' }), { seed: 5, numRuns: 1 })
+    expect(plan!.steps[0]!.bad).toBeUndefined()
+    const bad = plan!.steps[1]!.bad!
+    expect(Array.isArray(bad.path)).toBe(true)
+    if (bad.path[0] !== 'documentId') {
+      expect(bad.input).toMatchObject({ documentId: { $ref: { step: 1, path: ['id'] } } })
+    }
+  })
+
+  test('without invalidAt, no step gets bad input', async () => {
+    const { flow, received } = renaming()
+    await zz.checkFlow(flow, { numRuns: 20 })
+    expect(received.every((input) => Rename.safeParse(input).success)).toBe(true)
+  })
+})
