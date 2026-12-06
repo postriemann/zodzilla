@@ -8,6 +8,7 @@ import { Offline } from './offline.js'
 import { mixIn, type Options } from './options.js'
 import { clip } from './requests.js'
 import {
+  type ErrorIdentity,
   type Group,
   type Note,
   type Ran,
@@ -137,6 +138,8 @@ export interface SuiteOptions extends Options {
   allowHosts?: readonly string[]
   /** Caps the whole suite. Each endpoint gets an even share of what's left */
   budgetMs?: number
+  /** Where the JSON report goes, whether the suite passes or fails: a file path, or a function */
+  report?: { json?: string | ((report: SuiteReport) => unknown) }
   /** Keep going after a failure, up to 10 different ones per endpoint. Default true */
   collect?: boolean
   numRuns?: number
@@ -174,10 +177,32 @@ export interface Count {
   planned: number
 }
 
+/**
+ * What a suite found, as zz.suite resolves to and report.json writes. `version` changes only when a field's
+ * meaning changes or one goes
+ */
 export interface SuiteReport {
+  format: 'zodzilla-suite-report'
+  version: 1
   passed: boolean
   durationMs: number
+  /** Each different problem once, with every endpoint it turned up in */
+  groups: GroupReport[]
   endpoints: EndpointReport[]
+}
+
+export interface GroupReport {
+  /** crash, let-in, turned-away, leak, changed-victim, invalid-accepted or offline */
+  class: string
+  /** The first line of the report on it */
+  title: string
+  endpoints: string[]
+  /** How many runs failed this way */
+  runs: number
+  /** What the error was, if one was thrown or logged, with numbers, ids and quoted text in its message taken out */
+  error?: ErrorIdentity
+  /** The simplest input that shows it, and how to rerun it: ZODZILLA_REPLAY='<endpoint>=<replay>' */
+  repro: { endpoint: string; actor?: string; input: unknown; replay: string }
 }
 
 /**
@@ -229,10 +254,105 @@ async function suiteWith(
     reports.push(report)
     if (groups.length) found.push({ endpoint, groups })
   }
-  const report: SuiteReport = { passed: !found.length, durationMs: Date.now() - started, endpoints: reports }
-  if (found.length) throw suiteFailure(found, selected.length, reports, redactor)
+  const merged = mergeGroups(found, redactor)
+  const report: SuiteReport = {
+    format: 'zodzilla-suite-report',
+    version: 1,
+    passed: !merged.length,
+    durationMs: Date.now() - started,
+    groups: merged.map(groupReport),
+    endpoints: reports,
+  }
+  const { json } = options.report ?? {}
+  if (typeof json === 'function') await json(report)
+  else if (json !== undefined)
+    await (await import('node:fs/promises')).writeFile(json, `${JSON.stringify(report, null, 2)}\n`)
+  if (merged.length) throw suiteFailure(merged, found.length, selected.length, reports)
   return report
 }
+
+/** A problem found in one or more endpoints: the same kind of failure, and for an error, the same error */
+interface Merged {
+  kind: string
+  error: ErrorIdentity | undefined
+  actor: string | undefined
+  endpoints: string[]
+  runs: number
+  /** The first endpoint's failure, with secrets masked, to show */
+  failure: CheckFailure
+  location: string[]
+}
+
+/** Each endpoint's groups, merged across endpoints, with secrets masked everywhere a test runner might print */
+function mergeGroups(found: { endpoint: Endpoint; groups: readonly Group[] }[], redactor: Redactor): Merged[] {
+  const clean = (failure: CheckFailure) => {
+    const copy = new CheckFailure(
+      redactor.text(failure.message),
+      failure.pass,
+      redactor.value(failure.input),
+      failure.replay,
+      redactor.value(failure.thrown),
+    )
+    copy.stack = redactor.text(failure.stack ?? '')
+    return copy
+  }
+  const merged = new Map<string, Merged>()
+  for (const { endpoint, groups } of found) {
+    for (const group of groups) {
+      const { kind, error } = group
+      const key = [kind, error?.name, error?.message, error?.frame].join('\n')
+      const known = merged.get(key)
+      if (known) {
+        if (!known.endpoints.includes(endpoint.name)) known.endpoints.push(endpoint.name)
+        known.runs += group.runs
+        continue
+      }
+      merged.set(key, {
+        kind,
+        error,
+        actor: group.actor,
+        endpoints: [endpoint.name],
+        runs: group.runs,
+        failure: clean(group.failure),
+        location: group.location,
+      })
+    }
+  }
+  return [...merged.values()]
+}
+
+const groupReport = (merged: Merged): GroupReport => ({
+  class: merged.kind.split(':')[0]!,
+  title: merged.failure.message.split('\n')[0]!,
+  endpoints: merged.endpoints,
+  runs: merged.runs,
+  ...(merged.error ? { error: merged.error } : {}),
+  repro: {
+    endpoint: merged.endpoints[0]!,
+    ...(merged.actor === undefined ? {} : { actor: merged.actor }),
+    input: jsonable(merged.failure.input),
+    replay: merged.failure.replay,
+  },
+})
+
+/** A value as JSON can carry it: BigInts as text, maps and sets as lists */
+function jsonable(value: unknown): unknown {
+  const text = JSON.stringify(value, (_, item: unknown) =>
+    typeof item === 'bigint'
+      ? `${item}n`
+      : item instanceof Map
+        ? [...item]
+        : item instanceof Set
+          ? [...item]
+          : typeof item === 'symbol' || typeof item === 'function'
+            ? String(item)
+            : item,
+  )
+  return text === undefined ? null : JSON.parse(text)
+}
+
+const listed = (names: string[]) =>
+  names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 
 interface Run {
   actors: ActorRef[]
@@ -412,6 +532,7 @@ async function checkEndpoint(
       notes: gaveBack(called),
       ...(called.outcome.threw ? { thrown: called.outcome.error } : {}),
       kind: `leak: ${actor.name}`,
+      actor: actor.name,
     })
   }
 
@@ -419,7 +540,10 @@ async function checkEndpoint(
   const stayedOffline = (called: Called, actor: ActorRef) => {
     const [host] = called.reached
     if (host !== undefined)
-      throw new Verdict(`${name} tried to reach ${host}${as(actor)}`, { kind: `offline: ${host}` })
+      throw new Verdict(`${name} tried to reach ${host}${as(actor)}`, {
+        kind: `offline: ${host}`,
+        actor: actor.name,
+      })
   }
 
   /** Throws if a call on good input reached the network, crashed, broke what access expects, or leaked */
@@ -432,6 +556,7 @@ async function checkEndpoint(
         notes: gaveBack(called),
         ...thrown,
         kind: 'crash',
+        actor: actor.name,
       })
     }
     const expected = access(actor)
@@ -439,6 +564,7 @@ async function checkEndpoint(
       throw new Verdict(`${actor.name} was let in to ${name}`, {
         notes: gaveBack(called),
         kind: `let-in: ${actor.name}`,
+        actor: actor.name,
       })
     }
     if (expected === 'allowed' && kind === 'denied') {
@@ -446,6 +572,7 @@ async function checkEndpoint(
         notes: gaveBack(called),
         ...thrown,
         kind: `turned-away: ${actor.name}`,
+        actor: actor.name,
       })
     }
     noLeaks(called, actor, input)
@@ -500,12 +627,18 @@ async function checkEndpoint(
           const notes: Note[] = [['why bad', issueList(bad.issues)], ...gaveBack(called)]
           const thrown = called.outcome.threw ? { thrown: called.outcome.error } : {}
           if (c.kind === 'crash') {
-            throw new Verdict(`${name} crashed on invalid input${as(actor)}`, { notes, ...thrown, kind: 'crash' })
+            throw new Verdict(`${name} crashed on invalid input${as(actor)}`, {
+              notes,
+              ...thrown,
+              kind: 'crash',
+              actor: actor.name,
+            })
           }
           throw new Verdict(`${name} took invalid input${as(actor)}: it classified as ${describeClass(c)}`, {
             notes,
             ...thrown,
             kind: `invalid-accepted: ${c.kind}`,
+            actor: actor.name,
           })
         },
         (bad) => shown(bad.value),
@@ -609,6 +742,7 @@ async function attack(
         throw new Verdict(`${attacker.name}'s call to ${name} changed ${victim}'s data`, {
           notes: lines.map((line, i): Note => [i ? '' : 'changed', line]),
           kind: 'changed-victim',
+          actor: attacker.name,
         })
       }
     },
@@ -634,35 +768,29 @@ async function attack(
       undefined,
       '',
     )
-    found.add({ pass: 'isolation', signature: 'changed-victim', failure, location: settings.callSite, runs: 1 })
+    found.add({
+      pass: 'isolation',
+      signature: 'changed-victim',
+      kind: 'changed-victim',
+      actor: attacker.name,
+      failure,
+      location: settings.callSite,
+      runs: 1,
+    })
   }
   return ran
 }
 
-/** One CheckFailure for everything a suite found, endpoint by endpoint, with what ran short or was skipped */
-function suiteFailure(
-  found: { endpoint: Endpoint; groups: readonly Group[] }[],
-  total: number,
-  reports: EndpointReport[],
-  redactor: Redactor,
-): CheckFailure {
-  // Secrets are masked everywhere: in the report, and in every field a test runner might print
-  const clean = (failure: CheckFailure) => {
-    const copy = new CheckFailure(
-      redactor.text(failure.message),
-      failure.pass,
-      redactor.value(failure.input),
-      failure.replay,
-      redactor.value(failure.thrown),
-    )
-    copy.stack = redactor.text(failure.stack ?? '')
-    return copy
-  }
-  const groups = found.flatMap((f) => f.groups).map((group) => ({ ...group, failure: clean(group.failure) }))
-  const first = groups[0]!
+/** One CheckFailure for everything a suite found, a section for each problem, with what ran short or was skipped */
+function suiteFailure(merged: Merged[], failed: number, total: number, reports: EndpointReport[]): CheckFailure {
+  const first = merged[0]!
   const sections = [
-    `${found.length} of ${total} endpoint${total === 1 ? '' : 's'} failed`,
-    ...groups.map((group) => group.failure.message),
+    `${failed} of ${total} endpoint${total === 1 ? '' : 's'} failed`,
+    ...merged.map(
+      (m, i) =>
+        `${i + 1} of ${merged.length}, in ${listed(m.endpoints)} (${m.runs} run${m.runs === 1 ? '' : 's'}):\n` +
+        m.failure.message,
+    ),
   ]
   const short = reports.filter((r) => r.partial).map((r) => `  ${r.name} ${r.partial}`)
   if (short.length) sections.push(['Ran short:', ...short].join('\n'))
@@ -674,7 +802,7 @@ function suiteFailure(
     first.failure.input,
     first.failure.replay,
     first.failure.thrown,
-    groups.map((group) => group.failure),
+    merged.map((m) => m.failure),
   )
   failure.stack = [`${failure.name}: ${failure.message}`, ...first.location].join('\n')
   return failure

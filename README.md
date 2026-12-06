@@ -494,8 +494,9 @@ A status of 2xx or 3xx is `success`, 401 and 403 `denied`, 404 `not-found`, 400 
 Good input must never crash. Bad input must be `invalid`, or `denied`, since an endpoint may check who's asking before it looks at the input. Anything else, `success` included, fails:
 
 ```
-CheckFailure: 2 of 3 endpoints failed
+CheckFailure: 3 of 4 endpoints failed
 
+1 of 2, in orders.note and orders.update (37 runs):
 orders.note crashed on valid input
 
   input            {"id":"00000000-0000-1000-8000-000000000000","qty":1,"note":""}
@@ -503,11 +504,77 @@ orders.note crashed on valid input
   rerun just this  ZODZILLA_REPLAY='orders.note=valid:1:0*4'
   ...
 
+2 of 2, in orders.echo (100 runs):
 orders.echo took invalid input: it classified as success
 ...
 ```
 
-Each endpoint keeps going after a failure, up to 10 different ones, so you see them all at once. `collect: false` stops each at its first. `ZODZILLA_REPLAY` with an endpoint's name reruns just that endpoint's failure, and runs no other endpoint.
+Each endpoint keeps going after a failure, up to 10 different ones, so you see them all at once. `collect: false` stops each at its first. The same problem in several endpoints is reported once, with each endpoint it turned up in and one simplest input: a crash with the same error thrown from the same line, say, or the same actor let in. `ZODZILLA_REPLAY` with an endpoint's name reruns just that endpoint's failure, and runs no other endpoint.
+
+### The JSON report
+
+`report: { json: 'zodzilla-report.json' }` writes what the suite found to a file, whether it passes or fails, and `report: { json: (report) => … }` hands it to a function instead, to send to a dashboard, open issues, or post to chat. A suite that passes also resolves to it:
+
+```jsonc
+{
+  "format": "zodzilla-suite-report",
+  "version": 1,
+  "passed": false,
+  "durationMs": 1840,
+  "groups": [
+    {
+      "class": "leak", // crash, let-in, turned-away, leak, changed-victim, invalid-accepted or offline
+      "title": "notes.add returned the victim's secret \"Ha••••••••••\" to acme-admin",
+      "endpoints": ["notes.add"],
+      "runs": 14,
+      "repro": {
+        "endpoint": "notes.add",
+        "actor": "acme-admin",
+        "input": { "orderId": "9a2a…", "text": "" },
+        "replay": "attacker:-563307887:1*3",
+      },
+    },
+    {
+      "class": "crash",
+      "title": "orders.note crashed on valid input",
+      "endpoints": ["orders.note", "orders.update"],
+      "runs": 37,
+      // the error's classes, its message with numbers, ids and quoted text taken out, and where it was thrown
+      "error": {
+        "name": "TypeError",
+        "message": "Cannot read properties of undefined (reading \"…\")",
+        "frame": "at notesOf (src/orders.ts:42:17)",
+      },
+      "repro": {
+        "endpoint": "orders.note",
+        "actor": "anyone",
+        "input": { "id": "…", "qty": 1, "note": "" },
+        "replay": "valid:1:0*4",
+      },
+    },
+  ],
+  "endpoints": [
+    {
+      "name": "notes.add",
+      "kind": "write",
+      "runs": {
+        "valid": { "ran": 100, "planned": 100 },
+        "invalid": { "ran": 100, "planned": 100 },
+        "attacker": { "ran": 100, "planned": 100 },
+      },
+      // what each actor's calls were sorted into
+      "outcomes": {
+        "acme-admin": { "success": 31, "denied": 0, "notFound": 69, "invalid": 100, "refused": {}, "crash": 0 },
+      },
+      "neverSucceeded": false,
+      // "partial": "ran 41 of 100 good inputs … before running out of time", when it did
+      // "skipped": "Can't generate values for …", when it couldn't run at all
+    },
+  ],
+}
+```
+
+To rerun a group's example, set `ZODZILLA_REPLAY` to `<repro.endpoint>=<repro.replay>`. Secrets are masked in the JSON as they are in the text. `version` changes only when a field's meaning changes or one goes, and new fields may appear in any release.
 
 | Option                                       | What it's for                                                                                                                          |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -515,6 +582,7 @@ Each endpoint keeps going after a failure, up to 10 different ones, so you see t
 | `isolation`                                  | One tenant attacking another. See [Tenants and isolation](#tenants-and-isolation)                                                      |
 | `budgetMs`                                   | Caps the whole suite. Each endpoint gets an even share of the time that's left, so one that finishes early leaves its time to the rest |
 | `offline`, `allowHosts`                      | `offline: false` lets calls reach other hosts. `allowHosts` lists the ones that may. See [Staying offline](#staying-offline)           |
+| `report`                                     | `{ json: path }` or `{ json: (report) => … }`. See [The JSON report](#the-json-report)                                                 |
 | `collect`                                    | `false` stops each endpoint at its first failure. Default `true`                                                                       |
 | `numRuns`, `seed`, `maxShrinks`, `overrides` | As for `zz.check`, for every endpoint                                                                                                  |
 

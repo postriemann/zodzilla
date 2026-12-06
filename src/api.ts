@@ -12,7 +12,7 @@ export {
   type Override,
 } from './options.js'
 export { checkRoute, type HeaderSource, jsonQuery, type OutgoingRequest, rawBody, type RouteOptions } from './route.js'
-export { CheckFailure, type CheckStats, type Rejections } from './runner.js'
+export { CheckFailure, type CheckStats, type ErrorIdentity, type Rejections } from './runner.js'
 export { type Served, serve } from './serve.js'
 export { parsed, valid } from './valid.js'
 export {
@@ -35,6 +35,7 @@ export {
   type Endpoint,
   type EndpointOptions,
   type EndpointReport,
+  type GroupReport,
   type OutcomeCounts,
   suite,
   type SuiteOptions,

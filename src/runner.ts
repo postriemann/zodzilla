@@ -36,16 +36,25 @@ export class Verdict extends Error {
   readonly notes: Note[]
   /** What went wrong, for telling failures apart, when the headline says more than that */
   readonly kind: string
+  /** Who the call was made as, in a suite */
+  readonly actor: string | undefined
 
   constructor(
     headline: string,
-    { thrown, thrownBy, notes = [], kind }: { thrown?: unknown; thrownBy?: string; notes?: Note[]; kind?: string },
+    {
+      thrown,
+      thrownBy,
+      notes = [],
+      kind,
+      actor,
+    }: { thrown?: unknown; thrownBy?: string; notes?: Note[]; kind?: string; actor?: string },
   ) {
     super(headline)
     this.thrown = thrown
     this.thrownBy = thrownBy
     this.notes = notes
     this.kind = kind ?? headline
+    this.actor = actor
   }
 }
 
@@ -119,13 +128,26 @@ export function requireSuccesses(
   }
   const headline = `${succeeded ? `Only ${succeeded}` : 'None'} ${which} succeeded, fewer than minSuccesses (${minSuccesses})`
   const failure = new CheckFailure([headline, '', row(['refused', refusals])].join('\n'), 'valid', undefined, '')
-  found.add({ pass: 'valid', signature: 'minSuccesses', failure, location: callSite, runs: runs - succeeded })
+  found.add({
+    pass: 'valid',
+    signature: 'minSuccesses',
+    kind: 'minSuccesses',
+    failure,
+    location: callSite,
+    runs: runs - succeeded,
+  })
 }
 
 export interface Group {
   pass: Pass
   /** What makes another failure the same as this one */
   signature: string
+  /** What went wrong, like 'crash' or 'let-in: viewer' */
+  kind: string
+  /** What the error was, if one was thrown or logged */
+  error?: ErrorIdentity | undefined
+  /** Who the call was made as, in a suite */
+  actor?: string | undefined
   failure: CheckFailure
   /** The stack for the report: where the code threw, or the check call */
   location: string[]
@@ -315,6 +337,9 @@ export async function runPass<T>(
     found.add({
       pass,
       signature: signature ?? signatureOf(pass, verdict),
+      kind: verdict.kind,
+      error: identify(thrown),
+      actor: verdict.actor,
       failure,
       location: location.length ? location : settings.callSite,
       runs: 1,
@@ -331,26 +356,36 @@ export interface Ran {
   interrupted: boolean
 }
 
-/**
- * What makes two failures the same: the pass and what went wrong, and for an error, its classes, its message
- * with numbers, quoted text and ids taken out, and where it was thrown
- */
-function signatureOf(pass: Pass, verdict: Verdict): string {
-  const parts = [pass, verdict.kind]
-  if (verdict.thrown !== undefined) {
-    const chain = causes(verdict.thrown).slice(0, MAX_CAUSES)
-    const deepest = chain.at(-1)
-    const message = deepest instanceof Error ? deepest.message : typeof deepest === 'string' ? deepest : ''
-    parts.push(
-      chain.map((error) => errorName(error)).join(' <- '),
-      message
-        .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '"…"')
-        .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/gi, '#')
-        .replace(/\d+/g, '#'),
-      whereThrown(verdict.thrown)[0]?.trim() ?? '',
-    )
+/** What an error was, for telling failures apart */
+export interface ErrorIdentity {
+  /** Its classes and codes, down the cause chain, like 'TRPCError [INTERNAL_SERVER_ERROR] <- TypeError' */
+  name: string
+  /** The deepest message, with numbers, quoted text and ids taken out */
+  message: string
+  /** The first line of the stack outside node_modules */
+  frame?: string
+}
+
+export function identify(thrown: unknown): ErrorIdentity | undefined {
+  if (thrown === undefined) return undefined
+  const chain = causes(thrown).slice(0, MAX_CAUSES)
+  const deepest = chain.at(-1)
+  const message = deepest instanceof Error ? deepest.message : typeof deepest === 'string' ? deepest : ''
+  const frame = whereThrown(thrown)[0]?.trim()
+  return {
+    name: chain.map((error) => errorName(error)).join(' <- '),
+    message: message
+      .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '"…"')
+      .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/gi, '#')
+      .replace(/\d+/g, '#'),
+    ...(frame ? { frame } : {}),
   }
-  return parts.join('\n')
+}
+
+/** What makes two failures the same: the pass and what went wrong, and for an error, what it was */
+function signatureOf(pass: Pass, verdict: Verdict): string {
+  const error = identify(verdict.thrown)
+  return [pass, verdict.kind, ...(error ? [error.name, error.message, error.frame ?? ''] : [])].join('\n')
 }
 
 // Wrappers like "Something went wrong" hide the error that matters a few causes down, so reports follow the
