@@ -11,12 +11,31 @@ export interface Links {
   consumes: Record<string, string>
 }
 
-/** What an endpoint is about, from its name: 'orders.create' and 'POST /orders/{id}' are both about an order */
+/**
+ * What an endpoint is about, from its name: 'orders.create', 'POST /orders/{id}' and 'createOrder' are all about
+ * an order
+ */
 export function resourceOf(name: string): string {
   const path = /^[A-Z]+ (\/.*)$/.exec(name)?.[1]
   const parts = path ? path.split('/').filter((part) => part && !/^[{:]/.test(part)) : name.split('.').slice(0, -1)
-  return singular(parts.at(-1) ?? name)
+  const last = parts.at(-1)
+  if (last !== undefined) return singular(last)
+  // One word, like createOrder, get_orders or getOrdersPaginated: the word after the verb
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[_-]+/)
+    .filter(Boolean)
+  return words.length > 1 && VERBS.has(words[0]!) ? singular(words[1]!) : singular(name)
 }
+
+// Words a name can start with before the thing it's about
+const VERBS = new Set(
+  (
+    'get list find fetch search query read load view count create insert add new make post update set edit rename ' +
+    'patch put upsert save delete remove archive unarchive restore destroy share unshare move copy duplicate'
+  ).split(' '),
+)
 
 /** A word as one of a thing: orders is order, categories category, and camelCase lower case */
 export function singular(word: string): string {

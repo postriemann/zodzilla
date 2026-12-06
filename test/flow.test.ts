@@ -542,7 +542,7 @@ describe('bad input mid-flow', () => {
 
   test('bad input keeps the references to earlier steps, so it reaches the code behind the lookup', async () => {
     const { flow, received, documents } = renaming({ strict: true })
-    const stats = await zz.checkFlow(flow, { invalidAt: 'last', numRuns: 40 })
+    const stats = await zz.checkFlow(flow, { invalidAt: 'last', numRuns: 40, seed: 1 })
     const bad = received.filter((input) => !Rename.safeParse(input).success)
     expect(bad).toHaveLength(40)
     // Most bad inputs break the title, and keep the id of the document step 1 uploaded

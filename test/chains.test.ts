@@ -73,6 +73,26 @@ describe('zz.checkChains', () => {
     expect(report.pastNotFound.chains).toBeLessThan(0.05)
   })
 
+  test('reads names like createWidget and getWidgetsPaginated, as tRPC routers often name procedures', async () => {
+    const widgets = new Set<string>()
+    const Get = z.object({ widgetId: z.uuid() })
+    const report = await zz.checkChains(
+      [
+        zz.endpoint('createWidget', z.object({}), () => {
+          const id = crypto.randomUUID()
+          widgets.add(id)
+          return { id }
+        }),
+        zz.endpoint('getWidget', Get, (input) => {
+          if (!widgets.has(Get.parse(input).widgetId)) throw new HttpError(404)
+          return { id: input.widgetId }
+        }),
+      ],
+      { numRuns: 30, seed: 2 },
+    )
+    expect(report.pastNotFound.chains).toBeGreaterThan(0.5)
+  })
+
   test('says what it needs when no endpoint makes ids another takes', async () => {
     const lonely = zz.endpoint('health.check', z.object({}), () => 'ok')
     await expect(zz.checkChains([lonely])).rejects.toThrow(
