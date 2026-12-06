@@ -3,8 +3,10 @@ import type * as core from 'zod/v4/core'
 import { safeParse } from 'zod/v4/core'
 import type { Outcome } from './check.js'
 import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
+import { kindOfKey, resourceOf } from './links.js'
 import { Offline } from './offline.js'
 import type { Options } from './options.js'
+import { type IdPoolOptions, type Pool, type PoolEntry, draw, idsIn, isId, poolFrom } from './pool.js'
 import { clip, parseJson } from './requests.js'
 import {
   type Settings,
@@ -30,6 +32,7 @@ import {
   outputOf,
   tallyOutcome,
 } from './suite.js'
+import { locate, setAt } from './sequence.js'
 import { valid } from './valid.js'
 
 /** How a step's call must classify. 'any', the default, checks only that it doesn't crash */
@@ -355,7 +358,13 @@ function planRefOf(value: unknown): PlanRef['$ref'] | undefined {
  * Inputs for a step: made from its endpoint's schema, with the flow's fields over them, kept to those that fit
  * the schema with each reference standing in as what the schema made there
  */
-function inputsFor(flowName: string, step: FlowStep, label: string, options: Options): fc.Arbitrary<unknown> {
+function inputsFor(
+  flowName: string,
+  step: FlowStep,
+  label: string,
+  options: Options,
+  pool: Pool | undefined,
+): fc.Arbitrary<unknown> {
   const { endpoint, template, gens } = step
   const merged = { ...options, ...endpoint.options }
   let base: fc.Arbitrary<unknown>
@@ -368,15 +377,76 @@ function inputsFor(flowName: string, step: FlowStep, label: string, options: Opt
   const budget = merged.maxRejections ?? 1000
   const standIn = (_: RefTarget, there: unknown) => there
   let last: unknown
+  const resource = resourceOf(endpoint.name)
   return budgetedFilter(
-    fc.tuple(base, fc.tuple(...gens.map((g) => g.arbitrary))),
+    fc.tuple(base, fc.tuple(...gens.map((g) => g.arbitrary)), pool ? PICKS : fc.constant([])),
     ([made, generated]) => fits(endpoint, (last = fill(template, made, generated, standIn))),
     budget,
     () =>
       `${flowName}: Couldn't make input for ${label} that fits its schema with the fields the flow fixes: ${budget} in a row ` +
       `didn't, like ${clip(fc.stringify(last))} (${misfit(endpoint, last)}). Change the fields it gives, or ` +
       'generate them with zz.gen',
-  ).map(([made, generated]) => fill(template, made, generated, asPlanRef))
+  ).map(([made, generated, picks]) => {
+    const input = fill(template, made, generated, asPlanRef)
+    return pool ? markPooled(endpoint.input, template, made, input, picks, resource, pool) : input
+  })
+}
+
+// Choices for the fields that may take an id from the pool, one each, in turn
+const PICKS = fc.array(fc.nat({ max: 999 }), { minLength: 4, maxLength: 4 })
+
+/** A plan's way of writing a field that may take an id from the pool when it runs, or else keeps `otherwise` */
+export interface PoolDraw {
+  $pool: { pick: number; kind?: string; otherwise: unknown }
+}
+
+/** The input with each id-like field the flow left to the schema marked to draw from the pool when it runs */
+function markPooled(
+  schema: Schema,
+  template: Template,
+  made: unknown,
+  input: unknown,
+  picks: readonly number[],
+  resource: string,
+  pool: Pool,
+): unknown {
+  const fields: PropertyKey[][] = []
+  locate(schema, made, [], [], pool.idLike, fields)
+  let out = input
+  let turn = 0
+  for (const field of fields) {
+    const path = field as (string | number)[]
+    if (fixedAt(template, path)) continue
+    const key = [...path].reverse().find((part): part is string => typeof part === 'string')
+    const kind = key === undefined ? undefined : kindOfKey(key, resource)
+    const marker: PoolDraw = {
+      $pool: { pick: picks[turn++ % picks.length] ?? 0, ...(kind ? { kind } : {}), otherwise: valueAt(out, path) },
+    }
+    out = setAt(out, path, marker)
+  }
+  return out
+}
+
+/** Whether the flow gives the field at `path` itself, rather than leaving it to the schema */
+function fixedAt(template: Template, path: readonly (string | number)[]): boolean {
+  let at = template
+  for (const key of path) {
+    if (at.kind === 'none') return false
+    if (at.kind !== 'object') return true
+    const field = at.fields.find(([name]) => name === key)
+    if (!field) return false
+    at = field[1]
+  }
+  return at.kind !== 'none' && at.kind !== 'object'
+}
+
+const valueAt = (value: unknown, path: readonly (string | number)[]) =>
+  path.reduce<unknown>((at, key) => (at as Record<string | number, unknown> | undefined)?.[key], value)
+
+function poolDrawOf(value: unknown): PoolDraw['$pool'] | undefined {
+  if (!isPlainObject(value) || !Object.hasOwn(value, '$pool') || Object.keys(value).length !== 1) return undefined
+  const draw = value.$pool as Partial<PoolDraw['$pool']> | undefined
+  return typeof draw?.pick === 'number' && Object.hasOwn(draw, 'otherwise') ? (draw as PoolDraw['$pool']) : undefined
 }
 
 /** One run of a flow, decided before it starts: each step's input, with generated values and references in it */
@@ -384,6 +454,8 @@ export interface FlowPlan {
   format: 'zodzilla-flow-plan'
   version: 1
   flow: string
+  /** With the id pool on, how often a field with no ids of its kind takes a guess from it */
+  idPool?: { share: number }
   steps: PlannedStep[]
 }
 
@@ -413,6 +485,8 @@ export interface StepRecord {
   output?: unknown
   /** How long the call took, in milliseconds */
   ms?: number
+  /** Fields that took an id from the pool, and the step it came from */
+  pooled?: { path: (string | number)[]; step: number }[]
 }
 
 /** What an executor made of a step: a call, or a reason not to make one */
@@ -430,12 +504,23 @@ async function play(
     called: Called | undefined,
     plan: FlowPlan,
   ) => void | Promise<void>,
+  {
+    isIdValue = isId,
+    fits: fitsStep,
+  }: { isIdValue?: Pool['isId']; fits?: (step: PlannedStep, input: unknown) => boolean } = {},
 ): Promise<StepRecord[]> {
   const records: StepRecord[] = []
   const byStep = new Map<number, StepRecord>()
+  // Every id the run's steps have returned so far
+  const pool: PoolEntry[] = []
+  const share = plan.idPool?.share ?? 0
   for (const planned of plan.steps) {
     const { step, endpoint, as, expect } = planned
-    const resolved = resolve(planned.input, byStep)
+    let resolved = resolve(planned.input, byStep, pool, share)
+    // An id from the pool that doesn't fit the field's schema goes back to the made-up one
+    if (resolved.ok && resolved.pooled.length && fitsStep && !fitsStep(planned, resolved.value)) {
+      resolved = resolve(planned.input, byStep, [], share)
+    }
     let record: StepRecord
     let called: Called | undefined
     if (!resolved.ok) {
@@ -448,6 +533,10 @@ async function play(
         called = done.called
         const { outcome, classification, output, ms } = done
         record = { step, endpoint, as, expect, input: resolved.value, outcome, classification, output, ms }
+        if (resolved.pooled.length) record.pooled = resolved.pooled
+        if (classification.kind === 'success') {
+          for (const id of idsIn(output, resourceOf(endpoint), isIdValue, kindOfKey)) pool.push({ ...id, step })
+        }
       }
     }
     records.push(record)
@@ -457,12 +546,18 @@ async function play(
   return records
 }
 
-type Resolved = { ok: true; value: unknown } | { ok: false; reason: string }
+type Resolved = { ok: true; value: unknown; pooled: NonNullable<StepRecord['pooled']> } | { ok: false; reason: string }
 
-/** A planned input with its references filled in from earlier steps' records */
-function resolve(input: unknown, byStep: ReadonlyMap<number, StepRecord>): Resolved {
+/** A planned input with its references filled in from earlier steps' records, and its draws from the pool */
+function resolve(
+  input: unknown,
+  byStep: ReadonlyMap<number, StepRecord>,
+  pool: readonly PoolEntry[],
+  share: number,
+): Resolved {
   let missing: string | undefined
-  const walk = (value: unknown): unknown => {
+  const pooled: NonNullable<StepRecord['pooled']> = []
+  const walk = (value: unknown, path: (string | number)[]): unknown => {
     if (missing !== undefined) return value
     const ref = planRefOf(value)
     if (ref) {
@@ -470,21 +565,31 @@ function resolve(input: unknown, byStep: ReadonlyMap<number, StepRecord>): Resol
       if (!found.ok) missing = found.reason
       return found.ok ? found.value : undefined
     }
-    if (Array.isArray(value)) return value.map(walk)
+    const pending = poolDrawOf(value)
+    if (pending) {
+      const entry = draw(pool, pending.kind, pending.otherwise, pending.pick, share)
+      if (!entry) return pending.otherwise
+      pooled.push({ path, step: entry.step })
+      return entry.value
+    }
+    if (Array.isArray(value)) return value.map((item, i) => walk(item, [...path, i]))
     if (isPlainObject(value)) {
       const out: Record<string, unknown> = {}
       for (const [key, field] of Object.entries(value)) {
-        Object.defineProperty(out, key, { value: walk(field), enumerable: true, writable: true, configurable: true })
+        const inner = walk(field, [...path, key])
+        Object.defineProperty(out, key, { value: inner, enumerable: true, writable: true, configurable: true })
       }
       return out
     }
     return value
   }
-  const value = walk(input)
-  return missing === undefined ? { ok: true, value } : { ok: false, reason: missing }
+  const value = walk(input, [])
+  return missing === undefined ? { ok: true, value, pooled } : { ok: false, reason: missing }
 }
 
-function lookUp({ step, path }: PlanRef['$ref'], byStep: ReadonlyMap<number, StepRecord>): Resolved {
+type Found = { ok: true; value: unknown } | { ok: false; reason: string }
+
+function lookUp({ step, path }: PlanRef['$ref'], byStep: ReadonlyMap<number, StepRecord>): Found {
   const record = byStep.get(step)
   const what = `step ${step}${record ? ` (${record.endpoint})` : ''}`
   const gave = path.length ? `didn't produce ${pathText(path)}` : "didn't succeed"
@@ -517,15 +622,27 @@ const pathText = (path: readonly (string | number)[]) =>
 export async function runPlan(
   plan: FlowPlan,
   execute: (step: PlannedStep, input: unknown) => Outcome | Promise<Outcome>,
-  { classify = byDefault }: { classify?: (outcome: Outcome, step: PlannedStep) => Classification } = {},
+  {
+    classify = byDefault,
+    isId: isIdValue = isId,
+  }: {
+    classify?: (outcome: Outcome, step: PlannedStep) => Classification
+    /** Which values in what a step returns join the id pool. Default: zz.isId */
+    isId?: (key: string, value: unknown) => boolean
+  } = {},
 ): Promise<StepRecord[]> {
   checkPlan(plan, 'runPlan')
-  return play(plan, async (step, input) => {
-    const started = performance.now()
-    const outcome = await execute(step, input)
-    const ms = performance.now() - started
-    return { outcome, classification: classify(outcome, step), output: await readOutput(outcome), ms }
-  })
+  return play(
+    plan,
+    async (step, input) => {
+      const started = performance.now()
+      const outcome = await execute(step, input)
+      const ms = performance.now() - started
+      return { outcome, classification: classify(outcome, step), output: await readOutput(outcome), ms }
+    },
+    undefined,
+    { isIdValue },
+  )
 }
 
 function checkPlan(plan: FlowPlan, by: string) {
@@ -646,6 +763,11 @@ export interface FlowOptions extends Options {
   maxShrinks?: number
   /** How many different ways of failing to look for before stopping. Default 1 */
   maxFailures?: number
+  /**
+   * Ids earlier steps returned go into id-like fields the flow leaves to the schema: one of the field's own kind
+   * 4 times in 5, when there is one, or else a guess `share` of the time. Default on; false turns it off
+   */
+  idPool?: boolean | IdPoolOptions
 }
 
 /** What a flow's steps did, across its runs */
@@ -709,10 +831,11 @@ export function planFlow(flow: Flow, options: FlowOptions = {}): fc.Arbitrary<Fl
 /** Plans for a flow: every step's input, made afresh for each run */
 function plansFor(flow: Flow, options: FlowOptions, actors: readonly ActorRef[]): fc.Arbitrary<FlowPlan> {
   const as = actorNames(flow, actors)
+  const pool = poolFrom(options.idPool)
   const inputs = flow.steps.map((step, i) =>
-    inputsFor(flow.name, step, `step ${i + 1} (${step.endpoint.name})`, options),
+    inputsFor(flow.name, step, `step ${i + 1} (${step.endpoint.name})`, options, pool),
   )
-  return new Plans(flow, as, inputs)
+  return new Plans(flow, as, inputs, pool)
 }
 
 /** The steps whose references point to each step, directly or through other steps, by index */
@@ -765,6 +888,7 @@ class Plans extends fc.Arbitrary<FlowPlan> {
     private readonly flow: Flow,
     private readonly as: readonly string[],
     private readonly inputs: readonly fc.Arbitrary<unknown>[],
+    private readonly pool: Pool | undefined,
   ) {
     super()
     this.dependents = dependentsOf(flow)
@@ -785,6 +909,7 @@ class Plans extends fc.Arbitrary<FlowPlan> {
       format: 'zodzilla-flow-plan',
       version: 1,
       flow: this.flow.name,
+      ...(this.pool ? { idPool: { share: this.pool.share } } : {}),
       steps: at.kept.map((i, n) => ({
         step: i + 1,
         endpoint: this.flow.steps[i]!.endpoint.name,
@@ -945,6 +1070,9 @@ async function checkWith(
     skippedBecause: [],
   }))
   const byName = new Map(actors.map((actor) => [actor.name, actor]))
+  const pool = poolFrom(options.idPool)
+  const fits = (planned: PlannedStep, input: unknown) =>
+    misfit(flow.steps[planned.step - 1]!.endpoint, input) === undefined
   const label = (record: StepRecord) =>
     `step ${record.step} (${record.endpoint}${actors.length > 1 ? ` as ${record.as}` : ''})`
 
@@ -1010,7 +1138,7 @@ async function checkWith(
     'flow',
     plans,
     examples,
-    async (plan) => void (await play(plan, execute, judge)),
+    async (plan) => void (await play(plan, execute, judge, { isIdValue: pool?.isId, fits })),
     (plan) => ({ input: plan, rows: [], pin: planToJson(plan, { indent: 0 }) }),
     settings,
     found,
@@ -1049,10 +1177,17 @@ function trace(
       (withActors ? `${actors[i]!.padEnd(actorWidth)}  ` : '')
     if (!record) return [`${head}not run`]
     if (record.skipped !== undefined) return [`${head}skipped: ${record.skipped}`]
-    const made = madeUp(flow.steps[step.step - 1]!.template, record.input)
+    const pooled = (record.pooled ?? []).map(({ path, step: from }) => [pathText(path), from] as const)
+    const made = madeUp(flow.steps[step.step - 1]!.template, record.input).filter(
+      (path) => !pooled.some(([taken]) => taken === path),
+    )
     const listed = made.length > MAX_MADE_UP ? [...made.slice(0, MAX_MADE_UP), '…'] : made
+    const notes = [
+      ...(listed.length ? [`made up: ${listed.join(', ')}`] : []),
+      ...pooled.map(([path, from]) => `${path} from step ${from}`),
+    ]
     return [
-      `${head}${short(fc.stringify(record.input))}${listed.length ? `   made up: ${listed.join(', ')}` : ''}`,
+      `${head}${short(fc.stringify(record.input))}${notes.map((note) => `   ${note}`).join('')}`,
       `${indent}${describeClass(record.classification!)}  ${gotBack(record)}` +
         (record === failing && missed ? `, expected ${record.expect}` : ''),
     ]

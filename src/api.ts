@@ -46,6 +46,7 @@ export {
 export { idLike, type Isolation } from './isolation.js'
 export { OfflineError } from './offline.js'
 export { idsOf, type Links } from './links.js'
+export { type IdPoolOptions, isId } from './pool.js'
 export {
   checkFlow,
   endpoint,
@@ -65,6 +66,7 @@ export {
   planFlow,
   planFromJson,
   type PlanRef,
+  type PoolDraw,
   planToJson,
   type Ref,
   runPlan,

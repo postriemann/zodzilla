@@ -1,5 +1,6 @@
 import { type Path, type Schema, accepts, defOf, formatPath } from './internal.js'
 import type { Matcher } from './options.js'
+import { type Pool, type PoolEntry, draw } from './pool.js'
 import { locate, setAt } from './sequence.js'
 
 /** What an endpoint makes for later calls, and what it takes from earlier ones: the ids that link calls */
@@ -49,7 +50,7 @@ export function idsOf(output: unknown): unknown[] {
 }
 
 /** The kind of id a field holds, from its name: orderId and order_id hold an order, and id what the endpoint is about */
-function kindOfKey(key: string, resource: string): string | undefined {
+export function kindOfKey(key: string, resource: string): string | undefined {
   if (key === 'id') return resource
   const match = /^(.+?)(Ids?|_ids?)$/.exec(key)
   return match ? singular(match[1]!) : undefined
@@ -152,6 +153,38 @@ export function placeIds(
       if (pick % MADE_UP_EVERY === MADE_UP_EVERY - 1) continue
       out = setAt(out, field, pool[Math.floor(pick / MADE_UP_EVERY) % pool.length])
     }
+  }
+  return out === input || accepts(schema, out) ? out : input
+}
+
+/**
+ * An input with ids from the run's pool in the id-like fields placeIds didn't decide: ones of no kind it knows,
+ * or of a kind the run hasn't made yet. The input as it was if the ids don't fit its schema
+ */
+export function drawIds(
+  schema: Schema,
+  input: unknown,
+  resource: string,
+  consumes: Links['consumes'],
+  pools: ReadonlyMap<string, readonly unknown[]>,
+  entries: readonly PoolEntry[],
+  picks: readonly number[],
+  pool: Pool,
+): unknown {
+  if (!entries.length) return input
+  const fields: PropertyKey[][] = []
+  locate(schema, input, [], [], pool.idLike, fields)
+  let out = input
+  // Picks from the other end to placeIds', so the two don't choose alike
+  let turn = picks.length - 1
+  for (const field of fields) {
+    const kind = consumes[formatPath(field.map((key) => (typeof key === 'number' ? '[]' : key)) as Path, '')]
+    if (kind !== undefined && pools.get(kind)?.length) continue
+    const key = [...field].reverse().find((part): part is string => typeof part === 'string')
+    const current = field.reduce<unknown>((at, part) => (at as Record<PropertyKey, unknown> | undefined)?.[part], out)
+    const pick = picks[((turn-- % picks.length) + picks.length) % picks.length] ?? 0
+    const entry = draw(entries, key === undefined ? undefined : kindOfKey(key, resource), current, pick, pool.share)
+    if (entry) out = setAt(out, field, entry.value)
   }
   return out === input || accepts(schema, out) ? out : input
 }

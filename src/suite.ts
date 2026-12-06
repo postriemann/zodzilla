@@ -3,7 +3,8 @@ import { type CheckOptions, type Outcome, causedByZod, isCrash, isTrpcError } fr
 import { type Schema, accepts, budgetedFilter, issueList, ZodzillaError } from './internal.js'
 import { type InvalidInput, describeInvalid, invalid } from './invalid.js'
 import { type Isolation, changes, idLike, mask, Redactor, translate } from './isolation.js'
-import { type Links, linksOf, placeIds } from './links.js'
+import { type Links, drawIds, kindOfKey, linksOf, placeIds, resourceOf } from './links.js'
+import { type IdPoolOptions, type PoolEntry, idsIn, poolFrom } from './pool.js'
 import { leaked } from './leaks.js'
 import { Offline } from './offline.js'
 import { mixIn, type Options } from './options.js'
@@ -167,6 +168,12 @@ export interface SuiteOptions extends Options {
    * length, default 10
    */
   sequences?: boolean | { maxSteps?: number }
+  /**
+   * In runs of calls, ids earlier calls returned go into later calls' id-like fields: one of the field's own kind
+   * 4 times in 5, when there is one, or else a guess `share` of the time. Default on; false turns it off, and
+   * with it every way ids pass from one call to the next
+   */
+  idPool?: boolean | IdPoolOptions
   numRuns?: number
   seed?: number
   maxShrinks?: number
@@ -1151,9 +1158,12 @@ async function checkSequences(
   })
 
   /** Makes a run's calls as `actor`, and says what each did, for reports */
+  const idPool = poolFrom(options.idPool)
   const play: Play = async (run, actor, pass, found, theirs = new Map()) => {
     const transcript: Note[] = []
     const order = stepsOf(run, maxSteps)
+    // Every id the run's calls returned, for fields no kind of id goes in
+    const entries: PoolEntry[] = []
     // Ids this run made, by kind, taken in turns with any of the victim's, so an attacker's runs reach its own
     // records about as often as they try the victim's
     const pools = new Map<string, unknown[]>()
@@ -1166,7 +1176,13 @@ async function checkSequences(
       )
     for (const [k, { step: index, input: made, picks }] of order.entries()) {
       const { endpoint, flow, checks } = steps[index]!
-      let input = placeIds(endpoint.input, made, flow.consumes, pooled(), picks)
+      let input = made
+      if (idPool) {
+        const typed = pooled()
+        input = placeIds(endpoint.input, made, flow.consumes, typed, picks)
+        const resource = resourceOf(endpoint.name)
+        input = drawIds(endpoint.input, input, resource, flow.consumes, typed, entries, picks, idPool)
+      }
       if (input !== made && endpoint.received) {
         try {
           if (!accepts(endpoint.input, endpoint.received(input))) input = made
@@ -1202,6 +1218,10 @@ async function checkSequences(
         continue
       }
       const gave: string[] = []
+      if (idPool && called.classification.kind === 'success') {
+        const ids = idsIn(outputOf(called), resourceOf(endpoint.name), idPool.isId, kindOfKey)
+        entries.push(...ids.map((id) => ({ ...id, step: k + 1 })))
+      }
       if (called.classification.kind === 'success') {
         for (const [kind, given] of produced(flow, outputOf(called))) {
           pools.set(kind, [...(pools.get(kind) ?? []), ...given])
