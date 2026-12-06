@@ -6,13 +6,15 @@ import { type ActorRef, zz } from 'zodzilla'
 // - 'crash': opening a project someone shared with you as a viewer crashes, since a viewer's share has no editor
 //   details. Only a project that exists, and was shared, reaches it.
 // - 'leak': reading a document checks that it exists, but not whose it is, so another tenant can read it by its id.
+// - 'deleted': updating a deleted document crashes, since deleting one leaves it in place with its body gone. Only
+//   a document that was uploaded, then deleted, reaches it.
 
 export interface User {
   id: string
   tenant: string
 }
 
-export type Planted = 'crash' | 'leak'
+export type Planted = 'crash' | 'leak' | 'deleted'
 
 export class HttpError extends Error {
   constructor(
@@ -32,6 +34,8 @@ export const ShareProject = z.object({
 export const GetProject = z.object({ projectId: z.uuid() })
 export const UploadDocument = z.object({ projectId: z.uuid(), title: z.string().max(100), body: z.string().max(1000) })
 export const GetDocument = z.object({ documentId: z.uuid() })
+export const UpdateDocument = z.object({ documentId: z.uuid(), title: z.string().max(100) })
+export const DeleteDocument = z.object({ documentId: z.uuid() })
 
 interface Share {
   role: 'editor' | 'viewer'
@@ -50,7 +54,8 @@ interface Document {
   id: string
   projectId: string
   title: string
-  body: string
+  /** Gone once the document is deleted */
+  body: string | null
 }
 
 export function createApp({ planted = [] }: { planted?: Planted[] } = {}) {
@@ -100,11 +105,30 @@ export function createApp({ planted = [] }: { planted?: Planted[] } = {}) {
 
     getDocument(input: unknown, user: User) {
       const document = documents.get(GetDocument.parse(input).documentId)
-      if (!document) throw new HttpError(404, 'No such document')
+      if (!document || document.body === null) throw new HttpError(404, 'No such document')
       if (!planted.includes('leak') && !visible(user, projects.get(document.projectId))) {
         throw new HttpError(403, 'Not your document')
       }
       return document
+    },
+
+    updateDocument(input: unknown, user: User) {
+      const { documentId, title } = UpdateDocument.parse(input)
+      const document = documents.get(documentId)
+      if (!document || (!planted.includes('deleted') && document.body === null)) {
+        throw new HttpError(404, 'No such document')
+      }
+      if (!visible(user, projects.get(document.projectId))) throw new HttpError(403, 'Not your document')
+      document.title = title
+      return { id: document.id, title, words: document.body!.split(/\s+/).length }
+    },
+
+    deleteDocument(input: unknown, user: User) {
+      const document = documents.get(DeleteDocument.parse(input).documentId)
+      if (!document || document.body === null) throw new HttpError(404, 'No such document')
+      if (!visible(user, projects.get(document.projectId))) throw new HttpError(403, 'Not your document')
+      document.body = null
+      return { deleted: true }
     },
   }
 }
@@ -124,6 +148,12 @@ export function endpointsFor(app: App) {
       app.uploadDocument(input, user(actor)),
     ),
     getDocument: zz.endpoint('documents.get', GetDocument, (input, actor) => app.getDocument(input, user(actor))),
+    updateDocument: zz.endpoint('documents.update', UpdateDocument, (input, actor) =>
+      app.updateDocument(input, user(actor)),
+    ),
+    deleteDocument: zz.endpoint('documents.delete', DeleteDocument, (input, actor) =>
+      app.deleteDocument(input, user(actor)),
+    ),
   }
 }
 
