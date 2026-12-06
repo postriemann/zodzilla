@@ -503,6 +503,61 @@ zz.checkRoute(app.fetch, {
 
 An entry that is an `Error`, or has one in an `err` or `error` field, like pino's `logger.error({ err }, 'request failed')`, goes in the report. So does one that's a line of JSON with an `err` or `error` field, if you record what the logger writes rather than what it's called with.
 
+## Getting past "not found" with sequences
+
+With made-up ids, most calls about one thing, like getting it, updating it or deleting it, stop at "not found", so the code after the lookup never runs. `zz.sequence` makes calls in a random order, and feeds the ids that earlier calls gave back into later ones:
+
+```ts
+test('orders', () =>
+  zz.sequence({
+    steps: [
+      zz.step(caller.orders.create, { input: CreateOrder }),
+      zz.step(caller.orders.get, { input: GetOrder }),
+      zz.step(caller.orders.update, { input: UpdateOrder }),
+      zz.step(caller.orders.delete, { input: DeleteOrder }),
+    ],
+    beforeEach: () => db.query('TRUNCATE orders'),
+  }))
+```
+
+Each run is a list of up to 10 steps (`maxSteps`). A step's input comes from its schema, but a field called `id`, or ending in `Id` or `_id`, gets an id that an earlier step in the run gave, four times in five. An id comes from the `id` field of what a step returns. `beforeEach` runs before every run, to put the database back as it was.
+
+Each step must not throw, beyond its `allowErrors`. A tRPC procedure is allowed any tRPC error but `INTERNAL_SERVER_ERROR`, as with `zz.trpc`, and a plain function is allowed none. Bad input isn't sent: `zz.check` covers that. When one fails, the report shows the run, simplified down to the steps it needs:
+
+```
+CheckFailure: orders.update threw on valid input, at step 2 of 2
+
+  1. orders.create  {"items":[{"sku":"","qty":1}]}   gave "ord_1"
+  2. orders.update  {"id":"ord_1","coupon":" "}
+  found            on run 13, then simplified 13 times
+  rerun just this  replay: 'sequence:-198888060:12:3:2:1:0*5:3*5'
+
+Thrown by orders.update: TRPCError [INTERNAL_SERVER_ERROR] <- TypeError: Cannot read properties of undefined (reading 'toUpperCase')
+```
+
+Simplifying takes steps out first, half a run at a time, then simplifies inputs. An input that used an id from a step that's been taken out gets another, or its made-up one if there's none.
+
+For endpoints, `zz.request(handler, { method, path, params, query, body })` is a step, with the same options as `zz.checkRoute` for good requests, like `allowStatus`. Ids go into path parameters too:
+
+```ts
+zz.sequence({
+  steps: [
+    zz.request(app.fetch, { method: 'POST', path: '/orders', body: CreateOrder }),
+    zz.request(app.fetch, { method: 'GET', path: '/orders/:id', params: OrderId, allowStatus: [404] }),
+  ],
+})
+```
+
+To say where ids come from and go, pass `gives` on a step, which takes what it returned (or the response's JSON) and returns an id or a list of them, and `takes` on the sequence, a function like an override's that picks the fields:
+
+```ts
+zz.step(addPerson, { input: NewPerson, gives: (person) => person.handle })
+// ...
+takes: (schema, path) => path === 'who' || path.endsWith('.handle'),
+```
+
+`zz.sequence` resolves to counts for each step. If a step never succeeds, zodzilla warns, since then nothing after it was tested: usually `takes` doesn't pick its id fields, or `gives` can't find the ids. It also takes `numRuns`, `seed`, `replay`, `maxShrinks`, `maxFailures`, `name` and `overrides`.
+
 ## Wrapping each call
 
 To time calls, count them, or run each one inside a database transaction that's rolled back afterwards, pass `around` rather than wrapping your function or handler. That keeps its name in reports. zodzilla calls `around` with a function that makes the call, and the input (for `zz.check`) or the `Request` (for `zz.checkRoute`):
@@ -596,6 +651,9 @@ GitHub's CI runners come in at roughly a third to two thirds of these figures, a
 | `zz.checkRoute(handler, options)` | Check an endpoint                                                                           |
 | `zz.check(fn, options)`           | Check a function                                                                            |
 | `zz.trpc(procedure, options)`     | Check a tRPC procedure through a caller                                                     |
+| `zz.sequence(options)`            | Check random runs of calls, with ids from earlier calls fed into later ones                 |
+| `zz.step(fn, options)`            | A step for `zz.sequence` that calls a function or tRPC procedure                            |
+| `zz.request(handler, options)`    | A step for `zz.sequence` that sends a request to an endpoint                                |
 | `zz.valid(schema)`                | Generates values the schema accepts                                                         |
 | `zz.parsed(schema)`               | Generates what `schema.parse` returns for them                                              |
 | `zz.invalid(schema)`              | Generates `{ value, path, issues }`: values that break one rule, where, and what Zod says   |

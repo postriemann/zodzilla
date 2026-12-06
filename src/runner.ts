@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { ZodzillaError } from './internal.js'
 
-export type Pass = 'valid' | 'invalid' | 'auth'
+export type Pass = 'valid' | 'invalid' | 'auth' | 'sequence'
 
 /** Thrown when a check finds an input the code mishandles. The message is the report; the fields are for tooling */
 export class CheckFailure extends Error {
@@ -77,13 +77,16 @@ export const newStats = (): CheckStats => ({
 
 export const tally = (counts: Record<string, number>, key: string) => void (counts[key] = (counts[key] ?? 0) + 1)
 
-/** An error's class for reports and counts: its name, or the class it was made from when it doesn't set one */
-export function errorName(error: unknown): string {
+/**
+ * An error's class for reports and counts: its name, or the class it was made from when it doesn't set one,
+ * and any string code, like a Postgres SQLSTATE or tRPC's NOT_FOUND, which says what kind of error it is. A
+ * report leaves out a code its message already gives
+ */
+export function errorName(error: unknown, forReport = false): string {
   if (!(error instanceof Error)) return typeof error
   const name = error.name === 'Error' ? error.constructor.name || error.name : error.name
-  // A string code, like a Postgres SQLSTATE or tRPC's NOT_FOUND, says what kind of error it is
   const { code } = error as { code?: unknown }
-  return typeof code === 'string' && !error.message.includes(code) ? `${name} [${code}]` : name
+  return typeof code === 'string' && !(forReport && error.message.includes(code)) ? `${name} [${code}]` : name
 }
 
 /**
@@ -321,7 +324,7 @@ function signatureOf(pass: Pass, verdict: Verdict): string {
     const deepest = chain.at(-1)
     const message = deepest instanceof Error ? deepest.message : typeof deepest === 'string' ? deepest : ''
     parts.push(
-      chain.map(errorName).join(' <- '),
+      chain.map((error) => errorName(error)).join(' <- '),
       message
         .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '"…"')
         .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/gi, '#')
@@ -352,7 +355,7 @@ function describeThrown(thrown: unknown): string {
   const chain = causes(thrown)
   const links = chain.slice(0, MAX_CAUSES).map((error, i) => {
     if (!(error instanceof Error)) return typeof error === 'string' ? error : fc.stringify(error)
-    const name = errorName(error)
+    const name = errorName(error, true)
     // A wrapper that copies its cause's message only needs naming
     const next = chain[i + 1]
     return !error.message || (next instanceof Error && next.message === error.message)
@@ -372,7 +375,7 @@ function whereThrown(thrown: unknown): string[] {
   return own ?? frames(thrown)
 }
 
-const row = ([label, text]: Note) => `  ${label.padEnd(16)} ${text}`
+export const row = ([label, text]: Note) => `  ${label.padEnd(16)} ${text}`
 const plural = (n: number, noun: string, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
 /**
@@ -426,7 +429,7 @@ export function parseReplay(token: string | undefined): Replay | undefined {
   const [pass, seed, ...path] = token.split(':')
   const steps = path.every((step) => /^\d+(\*\d+)?$/.test(step))
   if (
-    (pass !== 'valid' && pass !== 'invalid' && pass !== 'auth') ||
+    (pass !== 'valid' && pass !== 'invalid' && pass !== 'auth' && pass !== 'sequence') ||
     !seed ||
     !/^-?\d+$/.test(seed) ||
     !path.length ||

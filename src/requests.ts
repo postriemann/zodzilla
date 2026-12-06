@@ -212,7 +212,22 @@ export function requestsFor(route: Route, options: Options, subject: string, bud
     }
   }
 
-  return { bodyOnly, good, bad, why, example, present }
+  /** A good request again, with its parts changed, or undefined if they no longer fit in a request */
+  const rebuild = (values: unknown, queryValue: unknown, bodyValue: unknown): Sent | undefined => {
+    const asText = params ? asParams(values) : undefined
+    if (params && !asText) return undefined
+    let q: Encoded | undefined
+    if (query) {
+      const text = encode(queryValue)
+      if (text === undefined) return undefined
+      q = { text, value: decode ? decode(text) : queryValue }
+    }
+    const text = body ? toJson(bodyValue) : undefined
+    if (body && text === undefined) return undefined
+    return sent(asText, q, text)
+  }
+
+  return { bodyOnly, good, bad, why, example, present, rebuild }
 }
 
 /** A query as sent: the text after the ?, and the value the endpoint gets from it */

@@ -7,3 +7,13 @@ export { checkRoute, type HeaderSource, jsonQuery, type OutgoingRequest, rawBody
 export { CheckFailure, type CheckStats, type Rejections } from './runner.js'
 export { type Served, serve } from './serve.js'
 export { parsed, valid } from './valid.js'
+export {
+  type RequestStepOptions,
+  request,
+  sequence,
+  type SequenceOptions,
+  type SequenceStats,
+  Step,
+  step,
+  type StepOptions,
+} from './sequence.js'

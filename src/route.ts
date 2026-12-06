@@ -22,7 +22,7 @@ import {
 export { jsonQuery, RawBody, rawBody } from './requests.js'
 
 // Written as a method so handlers typed with a Request subclass (like Next.js's NextRequest) still fit
-type FetchHandler = { handle(request: Request): Response | Promise<Response> }['handle']
+export type FetchHandler = { handle(request: Request): Response | Promise<Response> }['handle']
 
 export interface RouteOptions<S extends Schema = Schema> extends Options {
   method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -117,8 +117,6 @@ export interface OutgoingRequest {
 const headersFrom = async (source: HeaderSource | undefined, request: OutgoingRequest) =>
   typeof source === 'function' ? await source(request) : (source ?? {})
 
-type Reply = { status: number; text: string; logged: unknown } | { error: unknown }
-
 /**
  * Fuzzes an HTTP endpoint through a fetch-style handler (Request in, Response out). Valid requests must
  * not get a 4xx or 5xx (beyond `allowStatus`); invalid ones, including broken JSON, must get a 400 or 422
@@ -158,47 +156,7 @@ export async function checkRoute<S extends Schema>(
   // A route that takes only a body talks about bodies, as it always has
   const noun = requests.bodyOnly ? 'body' : 'request'
 
-  // Credentials go with every request, unless the auth pass hands in broken ones
-  const send = async ({ url, text }: Sent, credentials?: Record<string, string>): Promise<Reply> => {
-    const outgoing = { method, path: url, body: text ?? '' }
-    const headers = {
-      ...(text === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(await headersFrom(options.headers, outgoing)),
-      ...(credentials ?? (await headersFrom(options.auth?.headers, outgoing))),
-    }
-    const request = new Request(new URL(url, 'http://localhost'), {
-      method,
-      headers,
-      ...(text === undefined ? {} : { body: text }),
-    })
-    // Frameworks turn a crash into a 500 and log it. Catch the log, both to keep test output quiet and
-    // so the report can show what crashed and where
-    const logged: unknown[] = []
-    const { error: consoleError, warn: consoleWarn } = console
-    console.error = console.warn = (...args: unknown[]) => void logged.push(...args)
-    const unhook = options.captureLogs?.((entry) => void logged.push(entry))
-    const { around } = options
-    try {
-      const response = await (around ? around(async () => handler(request), request) : handler(request))
-      // Checked by shape, not instanceof, since a handler may use another fetch implementation's Response
-      if (typeof response?.status === 'number' && typeof response.text === 'function') {
-        return {
-          status: response.status,
-          text: await response.text(),
-          logged: logged.map(errorIn).find((error) => error !== undefined) ?? logged[0],
-        }
-      }
-    } catch (error) {
-      return { error }
-    } finally {
-      console.error = consoleError
-      console.warn = consoleWarn
-      unhook?.()
-    }
-    throw new ZodzillaError(
-      'around should resolve to the Response from call(), like around: async (call) => { ...; return call() }',
-    )
-  }
+  const send = sender(handler, options)
 
   const replyNotes = (reply: { status: number; text: string }): Note[] => [
     ['status', String(reply.status)],
@@ -347,6 +305,61 @@ export async function checkRoute<S extends Schema>(
   )
   found.report()
   return stats
+}
+
+export type Reply = { status: number; text: string; logged: unknown } | { error: unknown }
+
+/**
+ * Sends requests to a handler, with the route's headers and its good credentials, unless it's handed broken
+ * ones. It catches what the handler logs while it works, both to keep test output quiet and so a report can
+ * show what crashed and where
+ */
+export function sender(
+  handler: FetchHandler,
+  {
+    method,
+    headers,
+    auth,
+    captureLogs,
+    around,
+  }: Pick<RouteOptions, 'method' | 'headers' | 'auth' | 'captureLogs' | 'around'>,
+) {
+  return async ({ url, text }: Sent, credentials?: Record<string, string>): Promise<Reply> => {
+    const outgoing = { method, path: url, body: text ?? '' }
+    const request = new Request(new URL(url, 'http://localhost'), {
+      method,
+      headers: {
+        ...(text === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(await headersFrom(headers, outgoing)),
+        ...(credentials ?? (await headersFrom(auth?.headers, outgoing))),
+      },
+      ...(text === undefined ? {} : { body: text }),
+    })
+    const logged: unknown[] = []
+    const { error: consoleError, warn: consoleWarn } = console
+    console.error = console.warn = (...args: unknown[]) => void logged.push(...args)
+    const unhook = captureLogs?.((entry) => void logged.push(entry))
+    try {
+      const response = await (around ? around(async () => handler(request), request) : handler(request))
+      // Checked by shape, not instanceof, since a handler may use another fetch implementation's Response
+      if (typeof response?.status === 'number' && typeof response.text === 'function') {
+        return {
+          status: response.status,
+          text: await response.text(),
+          logged: logged.map(errorIn).find((error) => error !== undefined) ?? logged[0],
+        }
+      }
+    } catch (error) {
+      return { error }
+    } finally {
+      console.error = consoleError
+      console.warn = consoleWarn
+      unhook?.()
+    }
+    throw new ZodzillaError(
+      'around should resolve to the Response from call(), like around: async (call) => { ...; return call() }',
+    )
+  }
 }
 
 /** Checks that the route's options fit together, before anything is generated */

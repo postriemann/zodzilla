@@ -23,7 +23,7 @@ import { parsed, valid } from './valid.js'
 
 export type Outcome = { threw: true; error: unknown } | { threw: false; value: unknown }
 
-type ErrorClass = abstract new (...args: never[]) => unknown
+export type ErrorClass = abstract new (...args: never[]) => unknown
 
 interface SharedOptions<S extends Schema> extends Options {
   /** Schema for the argument fn takes */
@@ -113,9 +113,15 @@ export function trpc<S extends Schema>(
 ): Promise<CheckStats> {
   return checkAs(TRPC, procedure as (input: never) => unknown, {
     ...options,
-    allowErrors: options.allowErrors ?? ((error) => isTrpcError(error) && error.code !== 'INTERNAL_SERVER_ERROR'),
+    allowErrors: options.allowErrors ?? procedureErrors,
   })
 }
+
+/** The errors a tRPC procedure may throw on valid input: any TRPCError but INTERNAL_SERVER_ERROR, which is a crash */
+export const procedureErrors = (error: unknown) => isTrpcError(error) && error.code !== 'INTERNAL_SERVER_ERROR'
+
+/** Whether fn is a procedure on a tRPC caller, which is a proxy whose .name isn't a string */
+export const isProcedure = (fn: (input: never) => unknown) => typeof fn.name !== 'string'
 
 async function checkAs(
   kind: Kind,
@@ -228,7 +234,7 @@ async function checkAs(
 }
 
 /** What reports call fn: the `name` option, checked, or else fn's own name */
-function subjectOf(fn: (input: never) => unknown, name: unknown): string {
+export function subjectOf(fn: (input: never) => unknown, name: unknown): string {
   if (name === undefined) return nameOf(fn)
   if (typeof name === 'string') return name
   // Reading .name off some versions of tRPC's caller calls a procedure that isn't there, and the promise it
@@ -295,7 +301,7 @@ function invalidHeadline(
   return `${subject} crashed on invalid input instead of rejecting it`
 }
 
-function allowed(allowErrors: SharedOptions<Schema>['allowErrors'], error: unknown): boolean {
+export function allowed(allowErrors: SharedOptions<Schema>['allowErrors'], error: unknown): boolean {
   if (typeof allowErrors === 'function') return allowErrors(error)
   return (allowErrors ?? []).some((kind) => error instanceof kind)
 }
